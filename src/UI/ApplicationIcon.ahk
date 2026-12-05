@@ -46,23 +46,48 @@ GetApplicationIconMetrics() {
     }
 }
 
-ApplyApplicationWindowIcon(hwnd) {
+GetOrLoadMasterApplicationIcons() {
+    static masterIcons := Map()
     iconPath := GetApplicationIconPath()
-    if !hwnd || !FileExist(iconPath)
-        return []
-
-    handles := []
+    if !FileExist(iconPath)
+        return {Small: 0, Large: 0}
     metrics := GetApplicationIconMetrics()
-    for spec in [{Slot: 0, Size: metrics.Small},
-            {Slot: 1, Size: metrics.Large}] {
-        imageType := 0
-        try iconHandle := LoadPicture(iconPath,
-            "Icon1 w" spec.Size " h" spec.Size, &imageType)
-        catch
-            iconHandle := 0
+    result := {Small: 0, Large: 0}
+    for iconSpec in [{Prop: "Small", Size: metrics.Small},
+            {Prop: "Large", Size: metrics.Large}] {
+        cacheKey := iconPath "|" iconSpec.Size
+        masterHandle := masterIcons.Has(cacheKey) ? masterIcons[cacheKey] : 0
+        if !masterHandle {
+            imageType := 0
+            try masterHandle := LoadPicture(iconPath,
+                "Icon1 w" iconSpec.Size " h" iconSpec.Size, &imageType)
+            catch
+                masterHandle := 0
+            if masterHandle
+                masterIcons[cacheKey] := masterHandle
+        }
+        result.%iconSpec.Prop% := masterHandle
+    }
+    return result
+}
+
+WarmUpApplicationWindowIcons() {
+    masters := GetOrLoadMasterApplicationIcons()
+    return !!(masters.Small || masters.Large)
+}
+
+ApplyApplicationWindowIcon(hwnd) {
+    if !hwnd
+        return []
+    masters := GetOrLoadMasterApplicationIcons()
+    handles := []
+    for iconSpec in [{Slot: 0, Master: masters.Small},
+            {Slot: 1, Master: masters.Large}] {
+        iconHandle := iconSpec.Master
+            ? DllCall("user32\CopyIcon", "Ptr", iconSpec.Master, "Ptr") : 0
         if !iconHandle
             continue
-        SendMessage(0x0080, spec.Slot, iconHandle, , hwnd) ; WM_SETICON
+        SendMessage(0x0080, iconSpec.Slot, iconHandle, , hwnd) ; WM_SETICON
         handles.Push(iconHandle)
     }
     return handles

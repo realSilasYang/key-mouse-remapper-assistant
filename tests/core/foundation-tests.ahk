@@ -719,6 +719,73 @@ try {
     FoundationAssertThrows(() => packageService.Parse(
         JsonCodec.Stringify(scriptPackage, false, true)),
         "A script package without arbitrary_code permission was accepted.")
+    FoundationAssertThrows(() => JsonCodec.Parse('"\uDC00"'),
+        "An unpaired JSON low surrogate was not rejected cleanly.")
+    evaluator := RuleConditionEvaluator()
+    invalidRegexCondition := Map("type", "window", "field", "title",
+        "operator", "regex", "value", "[unclosed",
+        "case_sensitive", JsonBoolean(true), "negate", JsonBoolean(false))
+    FoundationAssertTrue(!evaluator.Compare("Notepad", true,
+            invalidRegexCondition),
+        "An invalid runtime regex threw instead of returning non-match.")
+
+    diagTempDir := A_Temp "\kmra-diag-test-" A_TickCount "-" Random(1000, 9999)
+    try {
+        diagPath := diagTempDir "\diagnostics.jsonl"
+        diagTrace := EventTraceService(32)
+        FoundationAssertTrue(diagTrace.ConfigureDiagnosticLog(diagPath, 4096),
+            "ConfigureDiagnosticLog failed to enable diagnostic persistence.")
+        diagTrace.Record("system", "startup", {Outcome: "ok",
+            Data: Map("rules", 20)})
+        diagTrace.Record("input", "raw_input", {Outcome: "down",
+            Detail: "LShift"})
+        diagTrace.Record("system", "watchdog_time_gap", {Outcome: "warning",
+            Data: Map("gap_ms", 18500)})
+        diagTrace.Record("runtime", "interception_poll_failed", {
+            Outcome: "error", Detail: "device lost"})
+        diagTrace.Record("system", "shutdown", {Outcome: "ok"})
+        FoundationAssertTrue(FileExist(diagPath) != "",
+            "Diagnostic log file was not created for lifecycle/error events.")
+        diagContent := FileRead(diagPath, "UTF-8")
+        FoundationAssertTrue(InStr(diagContent, '"event":"startup"') > 0
+                && InStr(diagContent, '"event":"watchdog_time_gap"') > 0
+                && InStr(diagContent, '"event":"interception_poll_failed"') > 0
+                && InStr(diagContent, '"event":"shutdown"') > 0
+                && !InStr(diagContent, '"event":"raw_input"'),
+            "Diagnostic log filter persisted wrong set of events.")
+        filler := ""
+        Loop 40
+            filler .= "0123456789ABCDEF"
+        Loop 12
+            diagTrace.Record("runtime", "rotation_probe", {Outcome: "error",
+                Detail: filler})
+        FoundationAssertTrue(FileExist(diagPath ".prev") != "",
+            "Diagnostic log did not rotate after reaching size budget.")
+
+        pumpProbe := {Calls: 0}
+        repoProbe := MappingCodeRepository(A_ScriptFullPath)
+        repoProbe.WaitPump := FoundationIncrementPumpProbe.Bind(pumpProbe)
+        waitEvent := DllCall("kernel32\CreateEventW", "Ptr", 0, "Int", true,
+            "Int", false, "Ptr", 0, "Ptr")
+        FoundationAssertTrue(waitEvent != 0,
+            "Failed to create Win32 event for responsive wait test.")
+        try {
+            FoundationAssertEqual(0x00000102,
+                repoProbe.WaitHandleResponsive(waitEvent, 40),
+                "Unsignaled handle did not time out in WaitHandleResponsive.")
+            FoundationAssertTrue(pumpProbe.Calls >= 2,
+                "WaitHandleResponsive did not invoke WaitPump while waiting.")
+            DllCall("kernel32\SetEvent", "Ptr", waitEvent, "Int")
+            FoundationAssertEqual(0,
+                repoProbe.WaitHandleResponsive(waitEvent, 200),
+                "Signaled handle did not return WAIT_OBJECT_0 immediately.")
+        } finally {
+            DllCall("kernel32\CloseHandle", "Ptr", waitEvent)
+        }
+    } finally {
+        if DirExist(diagTempDir)
+            try DirDelete(diagTempDir, true)
+    }
 
     FileAppend("PASS foundation`n", "*")
 } catch as testError {
@@ -763,6 +830,11 @@ FoundationReentrantSubscriber(trace, received, entry) {
 
 FoundationCollectTraceEvent(received, entry) {
     received.Push(entry.Event)
+}
+
+FoundationIncrementPumpProbe(probe, *) {
+    probe.Calls++
+    return true
 }
 
 FoundationJoin(values) {

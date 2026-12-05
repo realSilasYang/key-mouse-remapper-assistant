@@ -63,9 +63,30 @@ class EventViewerWindow {
         "session_unlock", "会话已解锁",
         "session_unlock_failed", "会话解锁时输入恢复失败",
         "forced_restart_failed", "强制重启失败",
-        "session_notification_registration_failed", "会话通知注册失败")
+        "session_notification_registration_failed", "会话通知注册失败",
+        "power_notification_registration_failed", "现代待机通知注册失败",
+        "watchdog_time_gap", "检测到待机或主线程停顿并触发恢复",
+        "capture_input_draining", "正在等待录制尾键释放",
+        "capture_input_drain_reconciled", "已对账释放状态",
+        "capture_input_guard_failed", "录制输入守卫异常",
+        "capture_interception_failed", "设备录制清理异常",
+        "interception_driver_check", "Interception 驱动检查",
+        "interception_start_failed", "Interception 启动失败",
+        "interception_poll_failed", "Interception 轮询失败",
+        "interception_stroke_failed", "Interception 输入处理失败",
+        "interception_runtime_recovered", "Interception 运行时已恢复",
+        "interception_runtime_recovery_failed", "Interception 运行时恢复失败",
+        "hotkey_registration_recovered", "热键注册已恢复",
+        "hotkey_registration_recovery_failed", "热键注册恢复失败",
+        "runtime_activation_recovery", "激活时恢复运行时",
+        "runtime_activation_recovery_failed", "激活时恢复运行时失败",
+        "runtime_recovery_failed", "运行时恢复失败",
+        "runtime_stale_suspension_recovery_failed", "解除残留暂停状态失败",
+        "window_layout_save_failed", "主窗口尺寸保存失败")
     static OutcomeLabels := Map(
         "ok", "成功", "error", "失败",
+        "ready", "已就绪", "recovered", "已恢复",
+        "completed", "已完成", "forced", "强制停止",
         "current", "已是最新版本", "available", "发现新版本",
         "started", "已开始", "cancelled", "已取消",
         "rejected", "已拒绝", "source", "来源键",
@@ -169,10 +190,11 @@ class EventViewerWindow {
             "x12 y17 w54 h26 0x200 BackgroundTrans c" colors.Muted,
             Tr("筛选："))
         this.FilterDropDown := this.Gui.Add("DropDownList",
-            "x66 y17 w150 Choose1 Background" colors.Input " c"
-            colors.Text " -Border -E0x200", AddComboBoxDisplayPadding([
+            "x66 y17 w150 +0x0210 c" colors.Text " -Border -E0x200", [])
+        PopulateComboBoxItemsFast(this.FilterDropDown,
+            AddComboBoxDisplayPadding([
                 Tr("规则运行"), Tr("输入事件"), Tr("规则仓储"),
-                Tr("系统事件"), Tr("全部事件")]))
+                Tr("系统事件"), Tr("全部事件")]), 1)
         this.FilterDropDown.OnEvent("Change", ObjBindMethod(this,
             "OnFilterChanged"))
         ApplyDarkComboBoxTheme(this.FilterDropDown.Hwnd)
@@ -766,15 +788,16 @@ class EventViewerWindow {
     }
 
     static FormatLocalTimestamp(timestamp) {
+        static utcTime := Buffer(16, 0)
+        static localTime := Buffer(16, 0)
         timestamp := String(timestamp)
         if !RegExMatch(timestamp,
                 "^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$",
                 &parts)
             return SubStr(timestamp, 12, 12)
-        utcTime := Buffer(16, 0)
-        localTime := Buffer(16, 0)
         NumPut("UShort", Integer(parts[1]), utcTime, 0)
         NumPut("UShort", Integer(parts[2]), utcTime, 2)
+        NumPut("UShort", 0, utcTime, 4)
         NumPut("UShort", Integer(parts[3]), utcTime, 6)
         NumPut("UShort", Integer(parts[4]), utcTime, 8)
         NumPut("UShort", Integer(parts[5]), utcTime, 10)
@@ -1042,11 +1065,11 @@ class EventViewerWindow {
         this.FilterLabel.Opt("c" colors.Muted)
         selectedFilter := this.FilterDropDown.Value
         UnregisterDarkComboBoxTheme(this.FilterDropDown.Hwnd)
-        this.FilterDropDown.Delete()
-        this.FilterDropDown.Add(AddComboBoxDisplayPadding([
-            Tr("规则运行"), Tr("输入事件"), Tr("规则仓储"),
-            Tr("系统事件"), Tr("全部事件")]))
-        this.FilterDropDown.Value := selectedFilter
+        this.FilterDropDown.Opt("c" colors.Text)
+        PopulateComboBoxItemsFast(this.FilterDropDown,
+            AddComboBoxDisplayPadding([
+                Tr("规则运行"), Tr("输入事件"), Tr("规则仓储"),
+                Tr("系统事件"), Tr("全部事件")]), selectedFilter)
         this.HeaderLabels := [Tr("时间"), Tr("类别"), Tr("事件"),
             Tr("来源 / 规则"), Tr("结果"), Tr("详情")]
         this.ListHeader.SetLabels(this.HeaderLabels)

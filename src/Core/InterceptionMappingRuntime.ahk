@@ -19,6 +19,7 @@ class InterceptionMappingRuntime extends DirectHotkeyRuntime {
             "NotifyRuntimeUnavailable")
         this.UnavailableCallbackPending := false
         this.ContextActive := false
+        this.Polling := false
     }
 
     ApplyMappings(mappings) {
@@ -143,30 +144,35 @@ class InterceptionMappingRuntime extends DirectHotkeyRuntime {
     }
 
     Poll(*) {
-        if this.Suspended || !this.ContextActive
+        if this.Suspended || !this.ContextActive || this.Polling
             return false
-        Loop InterceptionMappingRuntime.MaximumStrokesPerPoll {
-            try stroke := this.Service.PollRuntime(0)
-            catch as pollError {
-                this.Trace("interception_poll_failed", {Outcome: "error",
-                    Detail: pollError.Message})
-                this.StopContext()
-                return false
+        this.Polling := true
+        try {
+            Loop InterceptionMappingRuntime.MaximumStrokesPerPoll {
+                try stroke := this.Service.PollRuntime(0)
+                catch as pollError {
+                    this.Trace("interception_poll_failed", {Outcome: "error",
+                        Detail: pollError.Message})
+                    this.StopContext()
+                    return false
+                }
+                if !IsObject(stroke)
+                    break
+                try this.ProcessStroke(stroke)
+                catch as strokeError {
+                    this.Trace("interception_stroke_failed", {Outcome: "error",
+                        Detail: strokeError.Message})
+                    currentWasQueued := this.HasPendingStroke(
+                        stroke["device"], stroke)
+                    try this.FlushPendingStrokes(stroke["device"])
+                    if !currentWasQueued
+                        try this.Service.SendRuntimeStroke(stroke)
+                }
             }
-            if !IsObject(stroke)
-                break
-            try this.ProcessStroke(stroke)
-            catch as strokeError {
-                this.Trace("interception_stroke_failed", {Outcome: "error",
-                    Detail: strokeError.Message})
-                currentWasQueued := this.HasPendingStroke(
-                    stroke["device"], stroke)
-                try this.FlushPendingStrokes(stroke["device"])
-                if !currentWasQueued
-                    try this.Service.SendRuntimeStroke(stroke)
-            }
+            return true
+        } finally {
+            this.Polling := false
         }
-        return true
     }
 
     ProcessStroke(stroke) {
@@ -225,7 +231,7 @@ class InterceptionMappingRuntime extends DirectHotkeyRuntime {
                 (state & 0x01) ? "up" : "down", false, false,
                 "interception")]
         }
-        definitions := [
+        static definitions := [
             [0x001, "LButton", "down"], [0x002, "LButton", "up"],
             [0x004, "RButton", "down"], [0x008, "RButton", "up"],
             [0x010, "MButton", "down"], [0x020, "MButton", "up"],
@@ -711,6 +717,12 @@ class InterceptionMappingRuntime extends DirectHotkeyRuntime {
     EnsureRunning(reason := "lifecycle") {
         if this.Suspended
             return true
+        if IsObject(this.Service)
+                && ((this.Service.HasOwnProp("CaptureActive")
+                        && this.Service.CaptureActive)
+                    || (this.Service.HasOwnProp("IdentifyActive")
+                        && this.Service.IdentifyActive))
+            return true
         this.FlushAllPendingStrokes()
         cleaned := this.CancelAllActive()
         this.HeldByDevice.Clear()
@@ -719,11 +731,17 @@ class InterceptionMappingRuntime extends DirectHotkeyRuntime {
         if !this.Rules.Count
             return cleaned
         try {
-            if !this.ContextActive
+            if !this.ContextActive {
                 this.StartContext()
-            else
+            } else {
+                if (reason == "resume" || reason == "power_resume"
+                        || reason == "session_unlock" || reason == "time_gap")
+                        && IsObject(this.Service)
+                        && this.Service.HasMethod("RefreshRuntimeFilters")
+                    this.Service.RefreshRuntimeFilters()
                 SetTimer(this.PollTimer,
                     InterceptionMappingRuntime.PollIntervalMs)
+            }
         } catch as ensureError {
             this.ScheduleUnavailableNotification()
             this.Trace("interception_runtime_recovery_failed", {
@@ -771,7 +789,7 @@ class InterceptionMappingRuntime extends DirectHotkeyRuntime {
                 deviceNumber := this.CurrentDevice
             runtimeActive := !this.Service.HasOwnProp("ConsumerMode")
                 || this.Service.ConsumerMode == "runtime"
-            if deviceNumber && runtimeActive {
+            if deviceNumber >= 1 && deviceNumber <= 10 && runtimeActive {
                 if phase == "down" && !this.OutputDeviceByKey.Has(keyName)
                     this.OutputDeviceByKey[keyName] := deviceNumber
                 result := this.Service.SendRuntimeKey(deviceNumber, keyName,

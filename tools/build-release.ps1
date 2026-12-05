@@ -938,6 +938,7 @@ function New-DeterministicArchive {
     $writer = [IO.BinaryWriter]::new($stream, $utf8, $true)
     try {
         $entries = [Collections.Generic.List[object]]::new()
+        $buffer = [byte[]]::new(1024 * 1024)
         foreach ($fileEntry in $files) {
             $file = $fileEntry.File
             if ($file.Length -gt [uint32]::MaxValue -or
@@ -974,7 +975,6 @@ function New-DeterministicArchive {
 
             $input = [IO.File]::OpenRead($file.FullName)
             try {
-                $buffer = [byte[]]::new(1024 * 1024)
                 $written = [long]0
                 $writtenCrc = [uint32]::MaxValue
                 while (($count = $input.Read($buffer, 0, $buffer.Length)) `

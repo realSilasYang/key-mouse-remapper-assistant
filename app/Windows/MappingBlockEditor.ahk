@@ -22,6 +22,62 @@ class MappingBlockEditor {
     static TitleBottomGap := 18
     static CodeEditorTop := 56
     static EditorLineSpacingTwips := 340
+    static PinnedRichEditModule := 0
+    static RichEditCleanupRegistered := false
+    static CachedCodeFontName := ""
+    static CachedCodeFontSource := ""
+
+    static WarmUpResources(ownerHwnd := 0) {
+        if !this.PinnedRichEditModule {
+            this.PinnedRichEditModule := DllCall("kernel32\LoadLibraryExW",
+                "WStr", "Msftedit.dll", "Ptr", 0, "UInt", 0x00000800, "Ptr")
+            if this.PinnedRichEditModule && !this.RichEditCleanupRegistered {
+                OnExit(ObjBindMethod(this, "ShutdownPinnedRichEdit"))
+                this.RichEditCleanupRegistered := true
+            }
+            if this.PinnedRichEditModule && ownerHwnd
+                    && DllCall("user32\IsWindow", "Ptr", ownerHwnd, "Int") {
+                ; 预热一次隐藏 RICHEDIT50W 窗口，提前触发系统 DirectWrite/Uniscribe
+                ; 字体链接表初始化，避免用户首次点“新建”或双击编辑代码时卡顿。
+                warmHwnd := DllCall("user32\CreateWindowExW", "UInt", 0,
+                    "WStr", "RICHEDIT50W", "WStr", "",
+                    "UInt", 0x40000004, ; WS_CHILD | ES_MULTILINE
+                    "Int", 0, "Int", 0, "Int", 10, "Int", 10,
+                    "Ptr", ownerHwnd, "Ptr", 0, "Ptr", 0, "Ptr", 0, "Ptr")
+                if warmHwnd
+                    DllCall("user32\DestroyWindow", "Ptr", warmHwnd, "Int")
+            }
+        }
+        this.ResolveSharedCodeFontName()
+        return !!this.PinnedRichEditModule
+    }
+
+    static ShutdownPinnedRichEdit(*) {
+        if this.PinnedRichEditModule {
+            try DllCall("kernel32\FreeLibrary",
+                "Ptr", this.PinnedRichEditModule, "Int")
+            this.PinnedRichEditModule := 0
+        }
+    }
+
+    static ResolveSharedCodeFontName() {
+        fonts := LocalizationService.GetInstalledUiFontNames()
+        if this.CachedCodeFontName != ""
+                && this.CachedCodeFontSource == fonts
+            return this.CachedCodeFontName
+        resolved := ""
+        for fontName in ["JetBrains Mono", "Cascadia Mono", "Consolas"] {
+            if LocalizationService.IsFontInstalled(fontName) {
+                resolved := fontName
+                break
+            }
+        }
+        if resolved == ""
+            resolved := LocalizationService.GetUiFontName()
+        this.CachedCodeFontName := resolved
+        this.CachedCodeFontSource := fonts
+        return resolved
+    }
 
     __New(ownerWindow, mapping, isNew := false, confirmCallback := "",
             purposePromptCallback := "", aiReviewCallback := "") {
@@ -2673,11 +2729,7 @@ class MappingBlockEditor {
     }
 
     ResolveCodeFontName() {
-        for fontName in ["JetBrains Mono", "Cascadia Mono", "Consolas"] {
-            if LocalizationService.IsFontInstalled(fontName)
-                return fontName
-        }
-        return LocalizationService.GetUiFontName()
+        return MappingBlockEditor.ResolveSharedCodeFontName()
     }
 
     ApplyEditorFonts(fullDocument := false, *) {

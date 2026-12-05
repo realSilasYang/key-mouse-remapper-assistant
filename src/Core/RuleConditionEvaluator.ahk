@@ -160,9 +160,12 @@ class RuleConditionEvaluator {
             ? JsonCodec.Stringify(actual, false, true) : String(actual)
         expectedText := IsObject(expected)
             ? JsonCodec.Stringify(expected, false, true) : String(expected)
-        if operatorName == "regex"
-            return RegExMatch(actualText,
+        if operatorName == "regex" {
+            try return RegExMatch(actualText,
                 this.PrepareRegex(expectedText, caseSensitive)) > 0
+            catch
+                return false
+        }
         if !caseSensitive {
             actualText := StrLower(actualText)
             expectedText := StrLower(expectedText)

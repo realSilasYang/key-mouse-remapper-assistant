@@ -5,6 +5,19 @@ class EventTraceService {
     static MaximumEntryTextCharacters := 16 * 1024
     static MaximumDepth := 12
     static MaximumDataItems := 512
+    static DefaultDiagnosticLogMaxBytes := 262144
+    static PersistentLifecycleEvents := Map(
+        "system:startup", true,
+        "system:shutdown", true,
+        "system:power_suspend", true,
+        "system:power_resume", true,
+        "system:session_lock", true,
+        "system:session_unlock", true,
+        "system:watchdog_time_gap", true,
+        "system:forced_restart_failed", true,
+        "input:capture_timeout_stopped", true,
+        "input:capture_stop_failed", true,
+        "runtime:script_rule_failed", true)
 
     __New(capacity := EventTraceService.DefaultCapacity) {
         this.Capacity := this.NormalizeCapacity(capacity)
@@ -16,7 +29,19 @@ class EventTraceService {
         this.NextSubscriptionId := 1
         this.DroppedCount := 0
         this.PublicationQueue := []
+        this.PublicationQueueHead := 1
         this.Publishing := false
+        this.DiagnosticLogPath := ""
+        this.DiagnosticLogMaxBytes := EventTraceService
+            .DefaultDiagnosticLogMaxBytes
+        this.ProcessId := DllCall("kernel32\GetCurrentProcessId", "UInt")
+    }
+
+    ConfigureDiagnosticLog(filePath,
+            maxBytes := EventTraceService.DefaultDiagnosticLogMaxBytes) {
+        this.DiagnosticLogPath := Trim(String(filePath))
+        this.DiagnosticLogMaxBytes := Max(4096, Integer(maxBytes))
+        return this.DiagnosticLogPath != ""
     }
 
     Record(category, eventName, fields := "") {
@@ -35,15 +60,75 @@ class EventTraceService {
                 this.StartIndex := Mod(this.StartIndex, this.Capacity) + 1
                 this.DroppedCount++
             }
-            this.PublicationQueue.Push(entry)
-            if !this.Publishing {
-                this.Publishing := true
-                shouldPublish := true
+            if this.Subscribers.Count || this.Publishing {
+                this.PublicationQueue.Push(entry)
+                if !this.Publishing {
+                    this.Publishing := true
+                    shouldPublish := true
+                }
             }
         } finally Critical(previousCritical ? previousCritical : "Off")
         if shouldPublish
             this.DrainPublicationQueue()
+        if this.DiagnosticLogPath != ""
+            this.PersistDiagnosticEntryIfNeeded(entry)
         return this.CloneEntry(entry)
+    }
+
+    ShouldPersistDiagnosticEntry(entry) {
+        outcome := StrLower(entry.Outcome)
+        if outcome == "error" || outcome == "warning" || outcome == "forced"
+            return true
+        key := entry.Category ":" entry.Event
+        if EventTraceService.PersistentLifecycleEvents.Has(key)
+            return true
+        if key == "system:runtime_activation_recovery"
+                && Type(entry.Data) == "Map"
+                && entry.Data.Get("reason", "") == "time_gap"
+            return true
+        return false
+    }
+
+    PersistDiagnosticEntryIfNeeded(entry) {
+        if this.DiagnosticLogPath == ""
+                || !this.ShouldPersistDiagnosticEntry(entry)
+            return false
+        try {
+            SplitPath(this.DiagnosticLogPath, , &parentDir)
+            if parentDir != "" && !DirExist(parentDir)
+                DirCreate(parentDir)
+            if FileExist(this.DiagnosticLogPath)
+                    && FileGetSize(this.DiagnosticLogPath)
+                        >= this.DiagnosticLogMaxBytes
+                FileMove(this.DiagnosticLogPath,
+                    this.DiagnosticLogPath ".prev", 1)
+            record := Map(
+                "pid", this.ProcessId,
+                "seq", entry.Sequence,
+                "ts", entry.Timestamp,
+                "local", FormatTime(, "yyyy-MM-dd HH:mm:ss"),
+                "cat", entry.Category,
+                "event", entry.Event,
+                "outcome", entry.Outcome
+            )
+            if entry.RuleId != ""
+                record["rule"] := entry.RuleId
+            if entry.Source != ""
+                record["source"] := entry.Source
+            if entry.Detail != ""
+                record["detail"] := entry.Detail
+            if Type(entry.Data) == "Map" && entry.Data.Count
+                record["data"] := entry.Data
+            line := JsonCodec.Stringify(record, false, true) "`r`n"
+            fileObj := FileOpen(this.DiagnosticLogPath, "a", "UTF-8-RAW")
+            if !IsObject(fileObj)
+                return false
+            try fileObj.Write(line)
+            finally fileObj.Close()
+            return true
+        } catch {
+            return false
+        }
     }
 
     DrainPublicationQueue() {
@@ -52,11 +137,16 @@ class EventTraceService {
                 previousCritical := A_IsCritical
                 Critical("On")
                 try {
-                    if !this.PublicationQueue.Length {
+                    if this.PublicationQueueHead
+                            > this.PublicationQueue.Length {
+                        this.PublicationQueue := []
+                        this.PublicationQueueHead := 1
                         this.Publishing := false
                         return
                     }
-                    entry := this.PublicationQueue.RemoveAt(1)
+                    entry := this.PublicationQueue[this.PublicationQueueHead]
+                    this.PublicationQueue[this.PublicationQueueHead] := ""
+                    this.PublicationQueueHead++
                 } finally Critical(previousCritical
                     ? previousCritical : "Off")
                 this.Publish(entry)
@@ -64,7 +154,13 @@ class EventTraceService {
         } catch as publicationError {
             previousCritical := A_IsCritical
             Critical("On")
-            try this.Publishing := false
+            try {
+                if this.PublicationQueueHead > this.PublicationQueue.Length {
+                    this.PublicationQueue := []
+                    this.PublicationQueueHead := 1
+                }
+                this.Publishing := false
+            }
             finally Critical(previousCritical ? previousCritical : "Off")
             throw publicationError
         }

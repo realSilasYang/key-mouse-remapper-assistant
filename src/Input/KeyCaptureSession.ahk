@@ -56,6 +56,7 @@ class KeyCaptureSession {
             "PollInterceptionCapture")
         this.DistinguishSourceDevice := false
         this.InterceptionCaptureOwned := false
+        this.InterceptionHeldKeys := Map()
     }
 
     Start(role, distinguishSourceDevice := false) {
@@ -73,6 +74,7 @@ class KeyCaptureSession {
         this.DistinguishSourceDevice := role == "source"
             && !!distinguishSourceDevice
         this.HeldKeys.Clear()
+        this.InterceptionHeldKeys.Clear()
         this.RecordedKeys.Clear()
         this.RecordedOrder := []
         this.PendingCapture := ""
@@ -97,6 +99,7 @@ class KeyCaptureSession {
                 if !this.App.Interception.StartCapture()
                     throw Error("无法启动 Interception 来源设备录制。")
                 this.InterceptionCaptureOwned := true
+                this.ObservedHeld.Clear()
                 SetTimer(this.InterceptionPollTimer, 5)
             } else {
                 this.InputGuardOwned := true
@@ -127,7 +130,7 @@ class KeyCaptureSession {
     Stop(notifyCancelled := false, resumeRemapping := true,
             restartOnFailure := true) {
         wasActive := this.Active || this.Draining || this.SuspensionOwned
-            || this.InputGuardOwned
+            || this.InputGuardOwned || this.InterceptionCaptureOwned
         pointerCancellationPending := this.PointerButtonCancelPending
         inputGuardError := ""
         interceptionError := ""
@@ -149,6 +152,7 @@ class KeyCaptureSession {
         SetTimer(this.InterceptionPollTimer, 0)
         this.PendingAppCommand := ""
         this.HeldKeys.Clear()
+        this.InterceptionHeldKeys.Clear()
         this.RecordedKeys.Clear()
         this.RecordedOrder := []
         if this.InterceptionCaptureOwned {
@@ -210,24 +214,76 @@ class KeyCaptureSession {
     }
 
     PollInterceptionCapture(*) {
-        if !this.Active || !this.InterceptionCaptureOwned
+        if (!this.Active && !this.Draining) || !this.InterceptionCaptureOwned
             return false
         Loop 32 {
             try stroke := this.App.Interception.PollCapture(0)
             catch as captureError {
-                this.RejectInterceptionCapture(captureError.Message)
+                if this.Active
+                    this.RejectInterceptionCapture(captureError.Message)
+                else {
+                    this.InterceptionHeldKeys.Clear()
+                    this.ScheduleInputDrainFinalization()
+                }
                 return false
             }
             if !IsObject(stroke)
                 break
+            if this.Draining {
+                try this.DrainInterceptionStroke(stroke)
+                if !this.Draining
+                    break
+                continue
+            }
             try this.HandleInterceptionStroke(stroke)
             catch as strokeError {
                 this.RejectInterceptionCapture(strokeError.Message)
                 return false
             }
-            if !this.Active
+            if !this.Active && !this.Draining
                 break
         }
+        return true
+    }
+
+    TrackInterceptionHeldEvent(deviceNumber, event) {
+        phase := event["phase"]
+        if phase != "down" && phase != "up"
+            return
+        stateKey := deviceNumber "|" KeyIdentity.Signature(event["identity"])
+        if phase == "down"
+            this.InterceptionHeldKeys[stateKey] := true
+        else if this.InterceptionHeldKeys.Has(stateKey)
+            this.InterceptionHeldKeys.Delete(stateKey)
+    }
+
+    DrainInterceptionStroke(stroke) {
+        deviceNumber := Integer(stroke["device"])
+        typeName := stroke["type"]
+        hardwareId := stroke.Get("hardware_id", "")
+        device := Map("id", "interception:" deviceNumber,
+            "handle", "interception:" deviceNumber,
+            "usage_page", 1, "usage", typeName == "keyboard" ? 6 : 2)
+        if typeName == "keyboard" {
+            state := stroke["state"]
+            code := stroke["code"]
+            mapCode := code | ((state & 0x02) ? 0xE000
+                : ((state & 0x04) ? 0xE100 : 0))
+            vk := DllCall("user32\MapVirtualKeyW", "UInt", mapCode,
+                "UInt", 3, "UInt")
+            identity := KeyIdentity.FromRawKeyboard(vk, code,
+                state & 0x06, device)
+            events := [InputEvent.Create(identity,
+                (state & 0x01) ? "up" : "down", false, false,
+                "interception")]
+        } else {
+            events := this.BuildInterceptionMouseEvents(stroke, device,
+                hardwareId)
+        }
+        for event in events
+            this.TrackInterceptionHeldEvent(deviceNumber, event)
+        if !this.InterceptionHeldKeys.Count
+            this.ScheduleInputDrainFinalization()
         return true
     }
 
@@ -258,6 +314,9 @@ class KeyCaptureSession {
                 hardwareId)
         }
         for event in events {
+            this.TrackInterceptionHeldEvent(deviceNumber, event)
+            if !this.Active
+                continue
             capturedKey := this.CreateRawKeyInfo(event["identity"])
             capturedKey.InterceptionDeviceNumber := deviceNumber
             capturedKey.InterceptionDeviceType := typeName
@@ -274,7 +333,7 @@ class KeyCaptureSession {
     }
 
     BuildInterceptionMouseEvents(stroke, device, hardwareId) {
-        definitions := [
+        static definitions := [
             [0x001, "LButton", "down"], [0x002, "LButton", "up"],
             [0x004, "RButton", "down"], [0x008, "RButton", "up"],
             [0x010, "MButton", "down"], [0x020, "MButton", "up"],
@@ -348,6 +407,7 @@ class KeyCaptureSession {
         this.DrainRole := ""
         this.InputDrainDeadline := 0
         this.ObservedHeld.Clear()
+        this.InterceptionHeldKeys.Clear()
         stopped := this.Stop(true, true, true)
         if stopped
             this.Trace("capture_timeout_stopped", {Outcome: "cancelled"})
@@ -378,6 +438,7 @@ class KeyCaptureSession {
     }
 
     IsInputBlocked() => this.Active || this.Draining || this.InputGuardOwned
+        || this.InterceptionCaptureOwned
 
     DispatchRawInputEvent(unifiedEvent, runtime) {
         try this.ObserveRawInputEvent(unifiedEvent)
@@ -413,9 +474,10 @@ class KeyCaptureSession {
                 || identity["kind"] == "mouse")
             && unifiedEvent["phase"] != "wheel"
             && unifiedEvent["phase"] != "move"
-        if tracksPhysicalInput && unifiedEvent["phase"] == "down"
-            this.ObservedHeld[stateKey] := RuleSpec.Clone(unifiedEvent)
-        else if tracksPhysicalInput && unifiedEvent["phase"] == "up"
+        if tracksPhysicalInput && unifiedEvent["phase"] == "down" {
+            if !this.ObservedHeld.Has(stateKey)
+                this.ObservedHeld[stateKey] := RuleSpec.Clone(unifiedEvent)
+        } else if tracksPhysicalInput && unifiedEvent["phase"] == "up"
                 && this.ObservedHeld.Has(stateKey)
             this.ObservedHeld.Delete(stateKey)
         if this.Active
@@ -784,9 +846,16 @@ class KeyCaptureSession {
     FinalizeInputDrain(*) {
         if !this.Draining
             return false
-        if this.ObservedHeld.Count {
+        if this.ObservedHeld.Count
+                || (this.InterceptionCaptureOwned
+                    && this.InterceptionHeldKeys.Count) {
             if A_TickCount >= this.InputDrainDeadline {
                 removed := this.ReconcileObservedHeld()
+                if this.InterceptionCaptureOwned
+                        && this.InterceptionHeldKeys.Count {
+                    removed += this.InterceptionHeldKeys.Count
+                    this.InterceptionHeldKeys.Clear()
+                }
                 if removed
                     this.Trace("capture_input_drain_reconciled", {
                         Outcome: "recovered", Detail: removed
@@ -794,7 +863,9 @@ class KeyCaptureSession {
                 this.InputDrainDeadline := A_TickCount
                     + KeyCaptureSession.InputDrainTimeoutMs
             }
-            if this.ObservedHeld.Count {
+            if this.ObservedHeld.Count
+                    || (this.InterceptionCaptureOwned
+                        && this.InterceptionHeldKeys.Count) {
                 SetTimer(this.InputDrainTimer,
                     -KeyCaptureSession.InputDrainRetryMs)
                 return false

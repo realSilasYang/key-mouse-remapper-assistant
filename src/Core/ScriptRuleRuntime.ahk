@@ -212,14 +212,12 @@ class ScriptRuleRuntime {
                     "UInt") == 0xFFFFFFFF
                 throw OSError(A_LastError,
                     "无法恢复脚本语法校验进程。")
-            waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                processHandle, "UInt",
-                ScriptRuleRuntime.StartTimeoutMilliseconds, "UInt")
+            waitResult := this.WaitHandleResponsive(processHandle,
+                ScriptRuleRuntime.StartTimeoutMilliseconds)
             if waitResult == 0x00000102 {
                 DllCall("kernel32\TerminateJobObject", "Ptr", jobHandle,
                     "UInt", 1, "Int")
-                DllCall("kernel32\WaitForSingleObject", "Ptr",
-                    processHandle, "UInt", 1000, "UInt")
+                this.WaitHandleResponsive(processHandle, 1000)
                 throw Error("自定义 AHK v2 代码语法检查超时。")
             }
             if waitResult != 0
@@ -236,8 +234,7 @@ class ScriptRuleRuntime {
             if processHandle && !processCompleted {
                 DllCall("kernel32\TerminateProcess", "Ptr", processHandle,
                     "UInt", 1, "Int")
-                DllCall("kernel32\WaitForSingleObject", "Ptr",
-                    processHandle, "UInt", 1000, "UInt")
+                this.WaitHandleResponsive(processHandle, 1000)
             }
             if jobHandle
                 DllCall("kernel32\CloseHandle", "Ptr", jobHandle)
@@ -286,9 +283,8 @@ class ScriptRuleRuntime {
             if !worker.ProcessHandle
                 throw OSError(A_LastError,
                     "无法取得脚本规则进程句柄：" spec["id"])
-            waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                worker.ReadyHandle, "UInt",
-                ScriptRuleRuntime.StartTimeoutMilliseconds, "UInt")
+            waitResult := this.WaitHandleResponsive(worker.ReadyHandle,
+                ScriptRuleRuntime.StartTimeoutMilliseconds)
             if waitResult != 0
                 throw Error("脚本规则启动超时：" spec["id"])
             if !this.WaitForWorkerPauseState(worker, this.Suspended,
@@ -326,17 +322,15 @@ class ScriptRuleRuntime {
         if worker.StopHandle
             DllCall("kernel32\SetEvent", "Ptr", worker.StopHandle, "Int")
         if worker.HasOwnProp("JobHandle") && worker.JobHandle {
-            waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                worker.JobHandle, "UInt",
-                ScriptRuleRuntime.StopTimeoutMilliseconds, "UInt")
+            waitResult := this.WaitHandleResponsive(worker.JobHandle,
+                ScriptRuleRuntime.StopTimeoutMilliseconds)
             if waitResult == 0x00000102 {
                 if !DllCall("kernel32\TerminateJobObject", "Ptr",
                         worker.JobHandle, "UInt", 1, "Int")
                     throw OSError(A_LastError,
                         "无法强制停止脚本规则作业：" worker.Id)
                 forced := true
-                waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                    worker.JobHandle, "UInt", 1000, "UInt")
+                waitResult := this.WaitHandleResponsive(worker.JobHandle, 1000)
                 if waitResult != 0
                     throw Error("无法停止脚本规则作业：" worker.Id)
             } else if waitResult != 0 {
@@ -345,9 +339,8 @@ class ScriptRuleRuntime {
             }
         } else if worker.HasOwnProp("ProcessHandle")
                 && worker.ProcessHandle {
-            waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                worker.ProcessHandle, "UInt",
-                ScriptRuleRuntime.StopTimeoutMilliseconds, "UInt")
+            waitResult := this.WaitHandleResponsive(worker.ProcessHandle,
+                ScriptRuleRuntime.StopTimeoutMilliseconds)
             if waitResult == 0x00000102 {
                 terminated := DllCall("kernel32\TerminateProcess", "Ptr",
                     worker.ProcessHandle, "UInt", 1, "Int")
@@ -356,8 +349,8 @@ class ScriptRuleRuntime {
                     throw OSError(A_LastError,
                         "无法强制停止脚本规则进程：" worker.Id)
                 forced := !!terminated
-                waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                    worker.ProcessHandle, "UInt", 1000, "UInt")
+                waitResult := this.WaitHandleResponsive(worker.ProcessHandle,
+                    1000)
                 if waitResult != 0
                     throw Error("无法停止脚本规则进程：" worker.Id)
             } else if waitResult != 0
@@ -800,7 +793,58 @@ class ScriptRuleRuntime {
                 return false
             if A_TickCount - started >= Max(0, Integer(timeoutMilliseconds))
                 return false
+            this.PumpDuringWait()
             Sleep(10)
+        }
+    }
+
+    PumpDuringWait() {
+        if this.HasOwnProp("WaitPump") && IsObject(this.WaitPump) {
+            try return !!this.WaitPump.Call()
+        }
+        if IsObject(this.App)
+                && this.App.HasMethod("PumpInputDuringBlockingWait") {
+            try return !!this.App.PumpInputDuringBlockingWait()
+        }
+        return false
+    }
+
+    WaitHandleResponsive(handle, timeoutMs) {
+        if !handle
+            return 0xFFFFFFFF
+        budgetMs := Max(0, Integer(timeoutMs))
+        if budgetMs == 0
+            return DllCall("kernel32\WaitForSingleObject", "Ptr", handle,
+                "UInt", 0, "UInt")
+        handleBuf := Buffer(A_PtrSize, 0)
+        NumPut("Ptr", handle, handleBuf, 0)
+        msgBuf := Buffer(A_PtrSize == 8 ? 48 : 28, 0)
+        activeInputPump := this.PumpDuringWait()
+        sliceInterval := activeInputPump ? 5 : 50
+        started := DllCall("kernel32\GetTickCount64", "UInt64")
+        loop {
+            elapsed := DllCall("kernel32\GetTickCount64", "UInt64") - started
+            if elapsed >= budgetMs
+                return DllCall("kernel32\WaitForSingleObject", "Ptr", handle,
+                    "UInt", 0, "UInt")
+            remaining := budgetMs - elapsed
+            sliceMs := remaining < sliceInterval ? remaining : sliceInterval
+            waitResult := DllCall("user32\MsgWaitForMultipleObjectsEx",
+                "UInt", 1, "Ptr", handleBuf.Ptr, "UInt", sliceMs,
+                "UInt", 0x0040, "UInt", 0x0004, "UInt")
+            if waitResult == 0
+                return 0
+            if waitResult == 1 {
+                DllCall("user32\PeekMessageW", "Ptr", msgBuf.Ptr, "Ptr", 0,
+                    "UInt", 0, "UInt", 0, "UInt", 0x00400000, "Int")
+                activeInputPump := this.PumpDuringWait() || activeInputPump
+                sliceInterval := activeInputPump ? 5 : 50
+                continue
+            }
+            if waitResult != 0x00000102
+                return waitResult
+            activeInputPump := this.PumpDuringWait()
+            sliceInterval := activeInputPump ? 5 : 50
         }
     }
 

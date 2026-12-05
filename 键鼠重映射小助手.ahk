@@ -7,7 +7,7 @@
 
 ;@Ahk2Exe-SetName 键鼠重映射小助手
 ;@Ahk2Exe-SetDescription 键鼠重映射小助手可视化管理器
-;@Ahk2Exe-SetVersion 1.2.3
+;@Ahk2Exe-SetVersion 1.2.4
 ;@Ahk2Exe-SetCopyright Copyright (c) 2026 键鼠重映射小助手 contributors
 ;@Ahk2Exe-SetMainIcon assets\app\key-mouse-remapper-assistant.ico
 
@@ -201,17 +201,18 @@ ReleaseApplicationMutexOnExit(*) {
 ; 写清楚按下什么键或鼠标按键会触发这条规则。
 ; @来源按键=单独按下并释放 LShift / RShift
 ; 写清楚触发后会执行什么按键、鼠标操作或命令。
-; @映射结果=左 Shift 切换中文，右 Shift 切换英文，低延迟执行
+; @映射结果=左 Shift 切换中文，右 Shift 切换英文（大写锁定时自动关闭并切换），低延迟执行
 ; 写清楚规则在哪里有效，例如“全局”或某个程序。
 ; @生效范围=全局
 
 ; 下面是一份完整的 AHK v2 脚本；小助手会单独启动和停止它。
 ; @script-code-begin
+;  InstallKeybdHook()
 ;  InstallMouseHook()
 ;  ;
 ;  shiftTapState := Map(
-;      "LShift", Map("blocked", false),
-;      "RShift", Map("blocked", false)
+;      "LShift", Map("down", false, "blocked", false, "capsOnStart", false, "lastTick", 0),
+;      "RShift", Map("down", false, "blocked", false, "capsOnStart", false, "lastTick", 0)
 ;  )
 ;  ;
 ;  #HotIf true
@@ -223,7 +224,18 @@ ReleaseApplicationMutexOnExit(*) {
 ;  ;
 ;  StartShiftTap(key, *) {
 ;      global shiftTapState
-;      shiftTapState[key]["blocked"] := IsOtherInputActive(key)
+;      state := shiftTapState[key]
+;      now := A_TickCount
+;      if state["down"] && (now - state["lastTick"] <= 1200) {
+;          state["lastTick"] := now
+;          if A_PriorKey != key || IsOtherInputActive(key)
+;              state["blocked"] := true
+;          return
+;      }
+;      state["down"] := true
+;      state["lastTick"] := now
+;      state["blocked"] := IsOtherInputActive(key)
+;      state["capsOnStart"] := GetKeyState("CapsLock", "T")
 ;  }
 ;  ;
 ;  FinishShiftTap(key, chinese, *) {
@@ -232,19 +244,50 @@ ReleaseApplicationMutexOnExit(*) {
 ;      canSwitch := !state["blocked"]
 ;          && A_PriorKey == key
 ;          && !IsOtherInputActive(key)
+;      capsOnStart := state["capsOnStart"]
+;      state["down"] := false
 ;      state["blocked"] := false
+;      state["capsOnStart"] := false
 ;  ;
 ;      if !canSwitch
 ;          return
 ;  ;
-;      target := GetFocusedTarget()
 ;      Sleep(10)
-;      SetInputMode(chinese, target)
+;      capsCleared := DisableCapsLockIfActive()
+;          || (capsOnStart && !GetKeyState("CapsLock", "T"))
+;      if capsCleared
+;          Sleep(15)
+;      target := GetFocusedTarget()
+;      SetInputMode(chinese, target, capsCleared)
+;  }
+;  ;
+;  DisableCapsLockIfActive() {
+;      if !GetKeyState("CapsLock", "T")
+;          return false
+;  ;
+;      SetStoreCapsLockMode(false)
+;      SetCapsLockState("Off")
+;      started := A_TickCount
+;      while GetKeyState("CapsLock", "T") {
+;          if A_TickCount - started >= 60
+;              break
+;          Sleep(5)
+;      }
+;      if GetKeyState("CapsLock", "T") {
+;          SendInput("{vk14}")
+;          started := A_TickCount
+;          while GetKeyState("CapsLock", "T") {
+;              if A_TickCount - started >= 40
+;                  break
+;              Sleep(5)
+;          }
+;      }
+;      return !GetKeyState("CapsLock", "T")
 ;  }
 ;  ;
 ;  IsOtherInputActive(shiftKey) {
 ;      static inputs := [
-;          "Ctrl", "Alt", "LWin", "RWin",
+;          "Ctrl", "Alt", "LWin", "RWin", "CapsLock",
 ;          "LButton", "RButton", "MButton", "XButton1", "XButton2"
 ;      ]
 ;  ;
@@ -257,17 +300,18 @@ ReleaseApplicationMutexOnExit(*) {
 ;      return GetKeyState(otherShift, "P")
 ;  }
 ;  ;
-;  SetInputMode(chinese, target) {
+;  SetInputMode(chinese, target, capsCleared := false) {
 ;      Critical("On")
 ;      try {
 ;          if !target["hwnd"]
 ;              return false
 ;  ;
-;          Loop 2 {
+;          attempts := capsCleared ? 3 : 2
+;          Loop attempts {
 ;              if EnsureChineseLayout(target, A_Index > 1)
 ;                  && ApplyImeMode(target, chinese)
 ;                  return true
-;              if A_Index == 1
+;              if A_Index < attempts
 ;                  Sleep(15)
 ;          }
 ;          return false
@@ -373,7 +417,9 @@ ReleaseApplicationMutexOnExit(*) {
 ;      openMatches := !openRead
 ;          || (chinese ? opened != 0 : opened == 0)
 ;      modeMatches := !modeRead
-;          || (chinese ? conversionMode & 1 : !(conversionMode & 1))
+;          || (chinese
+;              ? ((conversionMode & 1) && !(conversionMode & 0x100))
+;              : !(conversionMode & 1))
 ;      return openMatches && modeMatches
 ;  }
 ;  ;

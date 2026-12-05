@@ -25,6 +25,32 @@ try {
             && InStr(scaledOptions, "w800")
             && InStr(scaledOptions, "h600"),
         "Window sizing scaled screen coordinates or missed dimensions.")
+
+    scaleGui := Gui()
+    scaleGui.SetFont("s10", "Segoe UI")
+    scaleText := scaleGui.Add("Text", "x10 y10 w120 h24", "Scale probe")
+    try {
+        UiScaleService.Configure(100)
+        baseHeight := UiScaleReadFontHeight(scaleText.Hwnd)
+        UiScaleAssert(baseHeight != 0, "Could not read base control font height.")
+        UiScaleService.Configure(125)
+        UiScaleService.PrepareGui(scaleGui)
+        height125 := UiScaleReadFontHeight(scaleText.Hwnd)
+        UiScaleAssert(height125 == Round(baseHeight * 1.25),
+            "PrepareGui did not apply 125% font scaling.")
+        UiScaleService.Configure(150)
+        UiScaleService.RefreshGuiFonts(scaleGui)
+        height150 := UiScaleReadFontHeight(scaleText.Hwnd)
+        UiScaleAssert(height150 == Round(baseHeight * 1.5),
+            "RefreshGuiFonts did not rescale from base font at 150%.")
+        UiScaleService.Configure(100)
+        UiScaleService.RefreshGuiFonts(scaleGui)
+        heightRestored := UiScaleReadFontHeight(scaleText.Hwnd)
+        UiScaleAssert(heightRestored == baseHeight,
+            "RefreshGuiFonts at 100% did not restore the unscaled base font.")
+    } finally {
+        scaleGui.Destroy()
+    }
     FileAppend("PASS interface scale service`n", "*")
 } catch as testError {
     FileAppend(testError.Message "`n" testError.Stack "`n", "**")
@@ -37,4 +63,15 @@ ExitApp(0)
 UiScaleAssert(condition, message) {
     if !condition
         throw Error(message)
+}
+
+UiScaleReadFontHeight(hwnd) {
+    fontHandle := SendMessage(0x0031, 0, 0, , hwnd)
+    if !fontHandle
+        return 0
+    logFont := Buffer(92, 0)
+    if DllCall("gdi32\GetObjectW", "Ptr", fontHandle, "Int", logFont.Size,
+            "Ptr", logFont.Ptr, "Int") <= 0
+        return 0
+    return NumGet(logFont, 0, "Int")
 }

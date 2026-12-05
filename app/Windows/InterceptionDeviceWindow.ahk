@@ -313,12 +313,16 @@ class InterceptionDeviceWindow {
     }
 
     OnResize(guiObj, minMax, width, height) {
-        if this.Disposed || minMax == 1
+        if this.Disposed || minMax == -1 || width <= 0 || height <= 0
             return
-        width := Max(700, width), height := Max(480, height)
-        this.Status.Move(14, 12, width - 28, 42)
-        this.List.Move(14, 106, width - 28, height - 220)
-        this.Detail.Move(14, height - 110, width - 28, 72)
+        prepared := UiScaleService.IsPrepared(this.Gui)
+        designWidth := Max(700, prepared ? UiScaleService.ToDesign(width) : width)
+        designHeight := Max(480, prepared ? UiScaleService.ToDesign(height) : height)
+        UiScaleService.MoveControl(this.Status, 14, 12, designWidth - 28, 42)
+        UiScaleService.MoveControl(this.List, 14, 106, designWidth - 28,
+            designHeight - 220)
+        UiScaleService.MoveControl(this.Detail, 14, designHeight - 110,
+            designWidth - 28, 72)
     }
 
     ApplyAppearance() {
@@ -329,6 +333,8 @@ class InterceptionDeviceWindow {
         systemFont := LocalizationService.GetLanguageSystemUiFontName()
         this.Gui.Title := InterceptionDeviceText("Interception 设备识别")
         this.Gui.BackColor := colors.Window
+        if IsObject(this.Interactions)
+            this.Interactions.SetParentColor(colors.Window)
         this.Status.Opt("Background" colors.Surface " c" colors.Text)
         this.Status.SetFont("s10", fontName)
         this.List.Opt("Background" colors.Surface " c" colors.Text)

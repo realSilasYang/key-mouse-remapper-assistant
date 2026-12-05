@@ -9,6 +9,12 @@ class LocalizationService {
     static RequestedUiFont := "auto"
     static UiFont := ""
     static InstalledUiFonts := ""
+    static InstalledUiFontLookup := ""
+    static InstalledUiFontLookupSource := ""
+    static PaddedInstalledUiFonts := ""
+    static PaddedInstalledUiFontsSource := ""
+    static FontChangeRegistered := false
+    static FontChangeCallback := ""
     static FontEnumerationTarget := ""
     static RenderedSourceSpecCache := ""
 
@@ -263,11 +269,20 @@ class LocalizationService {
         targetName := Trim(String(fontName))
         if targetName == ""
             return ""
-        for installedFont in this.GetInstalledUiFontNames() {
-            if StrLower(installedFont) == StrLower(targetName)
-                return installedFont
+        installedFonts := this.GetInstalledUiFontNames()
+        if !IsObject(this.InstalledUiFontLookup)
+                || this.InstalledUiFontLookupSource != installedFonts {
+            lookup := Map()
+            lookup.CaseSense := "Off"
+            for installedFont in installedFonts {
+                if !lookup.Has(installedFont)
+                    lookup[installedFont] := installedFont
+            }
+            this.InstalledUiFontLookup := lookup
+            this.InstalledUiFontLookupSource := installedFonts
         }
-        return ""
+        return this.InstalledUiFontLookup.Has(targetName)
+            ? this.InstalledUiFontLookup[targetName] : ""
     }
 
     static GetInstalledUiFontNames() {
@@ -312,7 +327,46 @@ class LocalizationService {
         names := namesText == "" ? []
             : StrSplit(Sort(namesText, "D`n"), "`n")
         this.InstalledUiFonts := names
+        this.EnsureFontChangeListener()
         return names
+    }
+
+    static GetPaddedInstalledUiFontLabels(padding := "") {
+        fonts := this.GetInstalledUiFontNames()
+        if padding == ""
+            padding := Chr(0x2002)
+        if IsObject(this.PaddedInstalledUiFonts)
+                && this.PaddedInstalledUiFontsSource == fonts
+            return this.PaddedInstalledUiFonts
+        padded := []
+        padded.Capacity := fonts.Length
+        for fontName in fonts
+            padded.Push(padding String(fontName) padding)
+        this.PaddedInstalledUiFonts := padded
+        this.PaddedInstalledUiFontsSource := fonts
+        return padded
+    }
+
+    static EnsureFontChangeListener() {
+        if this.FontChangeRegistered
+            return true
+        this.FontChangeCallback := ObjBindMethod(this, "OnSystemFontChanged")
+        try {
+            OnMessage(0x001D, this.FontChangeCallback) ; WM_FONTCHANGE
+            this.FontChangeRegistered := true
+            return true
+        } catch {
+            this.FontChangeCallback := ""
+            return false
+        }
+    }
+
+    static OnSystemFontChanged(*) {
+        this.InstalledUiFonts := ""
+        this.InstalledUiFontLookup := ""
+        this.InstalledUiFontLookupSource := ""
+        this.PaddedInstalledUiFonts := ""
+        this.PaddedInstalledUiFontsSource := ""
     }
 
     static IsFontInstalled(fontName) {
@@ -323,6 +377,10 @@ class LocalizationService {
         ; 字体可能在设置窗口保持打开期间被安装或卸载。显式丢弃枚举缓存，
         ; 重新查询 GDI 当前可见的 Windows 已安装字体。
         this.InstalledUiFonts := ""
+        this.InstalledUiFontLookup := ""
+        this.InstalledUiFontLookupSource := ""
+        this.PaddedInstalledUiFonts := ""
+        this.PaddedInstalledUiFontsSource := ""
         return this.GetInstalledUiFontNames()
     }
 
@@ -391,11 +449,16 @@ class LocalizationService {
     }
 
     static GetCatalog(language := "") {
-        this.EnsureCatalogStore()
-        language := language == "" ? this.GetLanguage()
-            : this.NormalizeRequestedLanguage(language, "en-US")
-        if language == "auto"
-            language := this.DetectSystemLanguage()
+        if !IsObject(this.Catalogs)
+            this.EnsureCatalogStore()
+        if language == "" {
+            language := this.Language != ""
+                ? this.Language : this.GetLanguage()
+        } else {
+            language := this.NormalizeRequestedLanguage(language, "en-US")
+            if language == "auto"
+                language := this.DetectSystemLanguage()
+        }
         if this.Catalogs.Has(language)
             return this.Catalogs[language]
         if language == "zh-CN"

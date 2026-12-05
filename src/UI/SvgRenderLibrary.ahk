@@ -12,11 +12,14 @@ class SvgRenderLibrary {
         this.LibraryPath := libraryPath
         this.ModuleHandle := 0
         this.Options := 0
+        this.FontsLoaded := false
         this.Functions := Map()
         this.LoadAttempted := false
         this.Rendering := false
         this.RenderCache := Map()
         this.RenderCache.CaseSense := "Off"
+        this.CanonicalPathCache := Map()
+        this.CanonicalPathCache.CaseSense := "Off"
         this.RenderCacheBytes := 0
         this.RenderCacheClock := 0
     }
@@ -66,18 +69,26 @@ class SvgRenderLibrary {
             DllCall("kernel32\FreeLibrary", "Ptr", moduleHandle)
             return false
         }
-        try DllCall(resolvedFunctions["resvg_options_load_system_fonts"],
-            "Ptr", options)
-        catch {
-            try DllCall(resolvedFunctions["resvg_options_destroy"],
-                "Ptr", options)
-            DllCall("kernel32\FreeLibrary", "Ptr", moduleHandle)
-            return false
-        }
 
         this.ModuleHandle := moduleHandle
         this.Options := options
+        this.FontsLoaded := false
         this.Functions := resolvedFunctions
+        return true
+    }
+
+    EnsureSystemFontsLoaded(svgData) {
+        if this.FontsLoaded || !this.Options
+                || !this.Functions.Has("resvg_options_load_system_fonts")
+            return true
+        try svgText := StrGet(svgData, svgData.Size, "UTF-8")
+        catch
+            svgText := ""
+        if !InStr(svgText, "<text") && !InStr(svgText, "<tspan")
+            return true
+        try DllCall(this.Functions["resvg_options_load_system_fonts"],
+            "Ptr", this.Options)
+        this.FontsLoaded := true
         return true
     }
 
@@ -119,6 +130,7 @@ class SvgRenderLibrary {
                 return 0
             if !this.IsValidSourceBuffer(svgData, sourceSize)
                 return 0
+            this.EnsureSystemFontsLoaded(svgData)
 
             SplitPath(filePath, , &resourceDirectory)
             resourceDirectoryUtf8 := this.EncodeUtf8(resourceDirectory)
@@ -174,14 +186,17 @@ class SvgRenderLibrary {
                 "Ptr", pixels.Ptr)
 
             visiblePixels := 0
+            pixelsPtr := pixels.Ptr
             Loop outputWidth * outputHeight {
                 pixelOffset := (A_Index - 1) * 4
-                red := NumGet(pixels, pixelOffset, "UChar")
-                blue := NumGet(pixels, pixelOffset + 2, "UChar")
-                NumPut("UChar", blue, pixels, pixelOffset)
-                NumPut("UChar", red, pixels, pixelOffset + 2)
-                if NumGet(pixels, pixelOffset + 3, "UChar")
-                    visiblePixels++
+                rgba := NumGet(pixelsPtr + pixelOffset, "UInt")
+                if !(rgba & 0xFF000000)
+                    continue
+                visiblePixels++
+                bgra := (rgba & 0xFF00FF00)
+                    | ((rgba & 0xFF) << 16)
+                    | ((rgba >> 16) & 0xFF)
+                NumPut("UInt", bgra, pixelsPtr + pixelOffset)
             }
             if !visiblePixels
                 return 0
@@ -222,9 +237,17 @@ class SvgRenderLibrary {
 
     BuildRenderCacheKey(filePath, sourceSize, modifiedTime, dpi,
         renderSize) {
-        try normalizedPath := GetCanonicalPath(filePath)
-        catch
-            normalizedPath := StrLower(String(filePath))
+        rawKey := String(filePath)
+        if this.CanonicalPathCache.Has(rawKey) {
+            normalizedPath := this.CanonicalPathCache[rawKey]
+        } else {
+            try normalizedPath := GetCanonicalPath(rawKey)
+            catch
+                normalizedPath := StrLower(rawKey)
+            if this.CanonicalPathCache.Count >= 256
+                this.CanonicalPathCache.Clear()
+            this.CanonicalPathCache[rawKey] := normalizedPath
+        }
         return normalizedPath "|" sourceSize "|" modifiedTime "|"
             . Format("{:.3f}", dpi) "|" renderSize
     }
@@ -294,7 +317,9 @@ class SvgRenderLibrary {
         if !this.ModuleHandle
             this.Functions := Map()
         this.Rendering := false
+        this.FontsLoaded := false
         this.RenderCache.Clear()
+        this.CanonicalPathCache.Clear()
         this.RenderCacheBytes := 0
         this.RenderCacheClock := 0
         cleanup.Complete()

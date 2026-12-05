@@ -4,12 +4,15 @@ class RawInputDecoder {
     static MouseType := 0
     static HidType := 2
 
-    static Decode(packet, device := "") {
+    static Decode(packet, device := "", expectedSize := 0) {
         if !(packet is Buffer) || packet.Size < this.HeaderSize
             throw ValueError("Raw Input 数据包过短。")
         packetType := NumGet(packet, 0, "UInt")
         packetSize := NumGet(packet, 4, "UInt")
-        if packetSize < this.HeaderSize || packetSize != packet.Size
+        if packetSize < this.HeaderSize
+                || (expectedSize > 0
+                    ? (packetSize != expectedSize || packet.Size < expectedSize)
+                    : packetSize != packet.Size)
             throw ValueError("Raw Input 数据包长度无效。")
         if packetType == this.KeyboardType {
             keyboardEvent := this.DecodeKeyboard(packet, device, packetSize)
@@ -60,7 +63,7 @@ class RawInputDecoder {
         deltaX := NumGet(packet, offset + 12, "Int")
         deltaY := NumGet(packet, offset + 16, "Int")
         events := []
-        buttons := [
+        static buttons := [
             [0x0001, 0x0002, "LButton"],
             [0x0004, 0x0008, "RButton"],
             [0x0010, 0x0020, "MButton"],
@@ -179,20 +182,22 @@ class RawHidConsumerDecoder {
         this.HeldUsages := Map()
     }
 
-    Decode(packet, device, handle) {
+    Decode(packet, device, handle, expectedSize := 0) {
         if !(packet is Buffer)
                 || packet.Size < RawInputDecoder.HeaderSize + 8
             throw ValueError("Raw Input HID 数据包过短。")
         packetType := NumGet(packet, 0, "UInt")
         packetSize := NumGet(packet, 4, "UInt")
+        totalBytes := expectedSize > 0 ? expectedSize : packet.Size
         if packetType != RawInputDecoder.HidType
-                || packetSize != packet.Size
+                || packetSize != totalBytes
+                || packet.Size < totalBytes
             throw ValueError("Raw Input HID 数据包无效。")
         offset := RawInputDecoder.HeaderSize
         reportSize := NumGet(packet, offset, "UInt")
         reportCount := NumGet(packet, offset + 4, "UInt")
         dataOffset := offset + 8
-        availableBytes := packet.Size - dataOffset
+        availableBytes := totalBytes - dataOffset
         if !reportSize || !reportCount || reportSize > availableBytes
                 || reportCount > availableBytes // reportSize
             throw ValueError("Raw Input HID 报告长度无效。")
@@ -339,7 +344,10 @@ class RawInputService {
         this.InputMessageRegistered := false
         this.DeviceMessageRegistered := false
         this.Devices := Map()
+        this.HandleStrings := Map()
         this.HeldKeys := Map()
+        this.PacketBuffer := Buffer(256, 0)
+        this.IncludePointerMove := true
         this.ConsumerDecoder := RawHidConsumerDecoder()
         this.LastCallbackError := ""
         this.CallbackFailureCount := 0
@@ -383,6 +391,7 @@ class RawInputService {
             return false
         this.Started := false
         this.HeldKeys.Clear()
+        this.HandleStrings.Clear()
         this.ConsumerDecoder.Clear()
         cleanupErrors := this.ReleaseRegistrationResources()
         if cleanupErrors.Length
@@ -462,33 +471,58 @@ class RawInputService {
         ; and can make later packets disappear under a dense key chord.
     }
 
+    SetPointerMoveEnabled(enabled) {
+        this.IncludePointerMove := !!enabled
+        return this.IncludePointerMove
+    }
+
     ProcessRawInput(lParam) {
-        packetSize := 0
         headerSize := RawInputDecoder.HeaderSize
+        packet := this.PacketBuffer
+        copiedSize := packet.Size
         result := DllCall("user32\GetRawInputData", "Ptr", lParam,
-            "UInt", 0x10000003, "Ptr", 0, "UInt*", &packetSize,
+            "UInt", 0x10000003, "Ptr", packet.Ptr, "UInt*", &copiedSize,
             "UInt", headerSize, "UInt")
-        if result != 0 || packetSize < headerSize
-                || packetSize > RawInputService.MaximumPacketBytes
+        if result == 0xFFFFFFFF {
+            packetSize := 0
+            queryResult := DllCall("user32\GetRawInputData", "Ptr", lParam,
+                "UInt", 0x10000003, "Ptr", 0, "UInt*", &packetSize,
+                "UInt", headerSize, "UInt")
+            if queryResult != 0 || packetSize < headerSize
+                    || packetSize > RawInputService.MaximumPacketBytes
+                return this.EmitError("raw_input_read_failed", A_LastError)
+            if packetSize > packet.Size {
+                packet := Buffer(packetSize, 0)
+                if packetSize <= 4096
+                    this.PacketBuffer := packet
+            }
+            copiedSize := packetSize
+            result := DllCall("user32\GetRawInputData", "Ptr", lParam,
+                "UInt", 0x10000003, "Ptr", packet.Ptr, "UInt*", &copiedSize,
+                "UInt", headerSize, "UInt")
+            if result == 0xFFFFFFFF || result != packetSize
+                    || copiedSize != packetSize
+                return this.EmitError("raw_input_read_failed", A_LastError)
+        } else if result < headerSize || result > packet.Size {
             return this.EmitError("raw_input_read_failed", A_LastError)
-        packet := Buffer(packetSize, 0)
-        copiedSize := packetSize
-        result := DllCall("user32\GetRawInputData", "Ptr", lParam,
-            "UInt", 0x10000003, "Ptr", packet, "UInt*", &copiedSize,
-            "UInt", headerSize, "UInt")
-        if result == 0xFFFFFFFF || result != packetSize
-                || copiedSize != packetSize
-            return this.EmitError("raw_input_read_failed", A_LastError)
+        } else {
+            copiedSize := result
+        }
+        packetType := NumGet(packet, 0, "UInt")
+        if packetType == RawInputDecoder.MouseType
+                && !this.IncludePointerMove
+                && copiedSize >= headerSize + 24
+                && (NumGet(packet, headerSize + 4, "UShort") & 0x0FFF) == 0
+            return 0
         handle := NumGet(packet, 8, "Ptr")
         device := this.GetOrReadDevice(handle)
-        packetType := NumGet(packet, 0, "UInt")
         try events := packetType == RawInputDecoder.HidType
                 && device.Get("usage_page", 0)
                     == ConsumerControlUsage.UsagePage
                 && device.Get("usage", 0)
                     == ConsumerControlUsage.CollectionUsage
-            ? this.ConsumerDecoder.Decode(packet, device, handle)
-            : RawInputDecoder.Decode(packet, device)
+            ? this.ConsumerDecoder.Decode(packet, device, handle, copiedSize)
+            : RawInputDecoder.Decode(packet, device, copiedSize)
         catch as decodeError
             return this.EmitError("raw_input_decode_failed", 0,
                 decodeError.Message)
@@ -559,6 +593,8 @@ class RawInputService {
                 return false
             device := this.Devices[handleKey]
             this.Devices.Delete(handleKey)
+            if this.HandleStrings.Has(handle)
+                this.HandleStrings.Delete(handle)
             this.ConsumerDecoder.DropDevice(handle)
             this.ClearDeviceHeldKeys(device["id"])
             this.EmitDeviceLifecycle(device, "removal")
@@ -601,6 +637,7 @@ class RawInputService {
 
     RefreshDevices(emitLifecycle := false) {
         previousDevices := this.GetDevices()
+        this.HandleStrings.Clear()
         this.ConsumerDecoder.Clear()
         devices := this.EnumerateDevices()
         refreshed := Map()
@@ -781,7 +818,13 @@ class RawInputService {
     }
 
     FormatHandle(handle) {
-        return Format("0x{:0" (A_PtrSize * 2) "X}", handle)
+        if this.HandleStrings.Has(handle)
+            return this.HandleStrings[handle]
+        formatted := Format("0x{:0" (A_PtrSize * 2) "X}", handle)
+        if this.HandleStrings.Count >= RawInputService.MaximumDevices
+            this.HandleStrings.Clear()
+        this.HandleStrings[handle] := formatted
+        return formatted
     }
 
     Shutdown() => this.Stop()

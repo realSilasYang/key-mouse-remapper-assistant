@@ -337,8 +337,8 @@ class SystemIntegrationService {
         if !rootFolder
             rootFolder := this.GetTaskSchedulerRootFolder()
         task := this.GetStartupTask(rootFolder)
-        legacyTasks := this.GetOwnedLegacyStartupTasks(rootFolder)
         if !task {
+            legacyTasks := this.GetOwnedLegacyStartupTasks(rootFolder)
             for legacyTask in legacyTasks {
                 if this.StartupTaskRunLevelMatches(legacyTask,
                         runAsAdministrator)
@@ -351,6 +351,47 @@ class SystemIntegrationService {
         if this.IsOwnedStartupTask(task, runAsAdministrator)
             return {Status: "owned", Task: task}
         if this.IsProjectStartupTask(task)
+            return {Status: "switch", Task: task}
+        return {Status: "conflict", Task: task}
+    }
+
+    GetStartupTaskStatesPair(rootFolder := "") {
+        if !rootFolder
+            rootFolder := this.GetTaskSchedulerRootFolder()
+        task := this.GetStartupTask(rootFolder)
+        if !task {
+            legacyTasks := this.GetOwnedLegacyStartupTasks(rootFolder)
+            return {
+                Admin: this.ResolveLegacyStartupState(legacyTasks, true),
+                Normal: this.ResolveLegacyStartupState(legacyTasks, false)
+            }
+        }
+        launchMatches := this.StartupTaskLaunchMatches(task)
+        projectTask := launchMatches || this.IsProjectStartupTask(task)
+        return {
+            Admin: this.ResolveCanonicalStartupState(task, launchMatches,
+                projectTask, true),
+            Normal: this.ResolveCanonicalStartupState(task, launchMatches,
+                projectTask, false)
+        }
+    }
+
+    ResolveLegacyStartupState(legacyTasks, runAsAdministrator) {
+        for legacyTask in legacyTasks {
+            if this.StartupTaskRunLevelMatches(legacyTask, runAsAdministrator)
+                return {Status: "owned", Task: legacyTask}
+        }
+        if legacyTasks.Length
+            return {Status: "switch", Task: legacyTasks[1]}
+        return {Status: "missing", Task: ""}
+    }
+
+    ResolveCanonicalStartupState(task, launchMatches, projectTask,
+            runAsAdministrator) {
+        if launchMatches
+                && this.StartupTaskRunLevelMatches(task, runAsAdministrator)
+            return {Status: "owned", Task: task}
+        if projectTask
             return {Status: "switch", Task: task}
         return {Status: "conflict", Task: task}
     }

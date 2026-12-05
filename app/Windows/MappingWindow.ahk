@@ -1284,6 +1284,16 @@ class MappingWindow {
         count := this.List.GetCount()
         if !count
             return 0
+        expectedFirst := count - MappingWindow.FooterRowCount + 1
+        if expectedFirst >= 1
+                && this.List.GetText(expectedFirst,
+                    MappingWindow.EnabledColumn)
+                        == MappingWindow.FooterRowMarker
+                && (expectedFirst == 1
+                    || this.List.GetText(expectedFirst - 1,
+                        MappingWindow.EnabledColumn)
+                            != MappingWindow.FooterRowMarker)
+            return expectedFirst
         Loop count {
             if this.List.GetText(A_Index, MappingWindow.EnabledColumn)
                     == MappingWindow.FooterRowMarker
@@ -1311,6 +1321,24 @@ class MappingWindow {
         count := this.List.GetCount()
         if !count
             return 0
+        expectedFirst := count - MappingWindow.FooterRowCount + 1
+        if expectedFirst >= 1
+                && (expectedFirst == 1
+                    || this.List.GetText(expectedFirst - 1,
+                        MappingWindow.EnabledColumn)
+                            != MappingWindow.FooterRowMarker) {
+            allFooter := true
+            Loop MappingWindow.FooterRowCount {
+                if this.List.GetText(expectedFirst + A_Index - 1,
+                        MappingWindow.EnabledColumn)
+                            != MappingWindow.FooterRowMarker {
+                    allFooter := false
+                    break
+                }
+            }
+            if allFooter
+                return expectedFirst - 1
+        }
         footerCount := 0
         Loop count {
             if this.IsFooterRow(A_Index)

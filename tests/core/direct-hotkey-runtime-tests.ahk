@@ -1586,6 +1586,30 @@ try {
     AssertTrue(aloneState.AloneCancelled && !aloneRuntime.Events.Length,
         "to_if_alone still ran after another physical key was pressed.")
 
+    compositeAloneDirect := RecordingDirectHotkeyRuntime(app)
+    compositeAloneDirect.Rules[aloneDescriptor.Id] := aloneDescriptor
+    drainingCaptureApp := {Capture: CompositeDrainCaptureProbe()}
+    compositeObserver := CompositeRemappingRuntime(drainingCaptureApp,
+        compositeAloneDirect, CompositeInactiveRuntime(),
+        CompositeInactiveRuntime())
+    compositeAloneDirect.OnDown(aloneDescriptor.Id)
+    compositeAloneState := compositeAloneDirect.Active[aloneDescriptor.Id]
+    compositeObserver.ObserveInputEvent(InputEvent.Create(KeyIdentity.Create(
+        "keyboard", "F3", 0x72, 0x03D), "down", false, false, "raw-input"))
+    compositeAloneDirect.OnUp(aloneDescriptor.Id)
+    AssertTrue(compositeAloneState.AloneCancelled
+            && !compositeAloneDirect.Events.Length,
+        "CompositeRemappingRuntime did not forward ObserveInputEvent to DirectHotkeyRuntime.")
+    compositeObserver.Suspend()
+    drainingCaptureApp.Capture.Blocking := true
+    AssertTrue(compositeObserver.EnsureRunning("window_activation")
+            && compositeObserver.Suspended,
+        "CompositeRemappingRuntime resumed prematurely while post-capture drain still owned input.")
+    drainingCaptureApp.Capture.Blocking := false
+    AssertTrue(compositeObserver.EnsureRunning("window_activation")
+            && !compositeObserver.Suspended,
+        "CompositeRemappingRuntime did not recover stale suspension after capture drain finished.")
+
     runtime.Shutdown()
 
     FileAppend("PASS direct-hotkey-runtime`n", "*")
@@ -1939,4 +1963,13 @@ class ControlledOwnershipRuntime extends OwnershipDirectHotkeyRuntime {
     }
 
     GetPhysicalModifierState() => this.ModifierState
+}
+
+class CompositeDrainCaptureProbe {
+    __New() {
+        this.Active := false
+        this.Blocking := false
+        this.SuspensionOwned := false
+    }
+    IsInputBlocked() => this.Blocking
 }

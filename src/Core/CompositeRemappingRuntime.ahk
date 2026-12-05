@@ -215,16 +215,26 @@ class CompositeRemappingRuntime {
         return true
     }
 
+    ObserveInputEvent(unifiedEvent) {
+        return IsObject(this.Direct) && this.Direct.HasMethod("ObserveInputEvent")
+            ? this.Direct.ObserveInputEvent(unifiedEvent) : false
+    }
+
     RecoverAfterResume() {
         return this.EnsureRunning("resume")
     }
 
     EnsureRunning(reason := "lifecycle") {
         if this.Suspended {
-            captureActive := IsObject(this.App)
-                && this.App.HasOwnProp("Capture")
-                && IsObject(this.App.Capture)
-                && this.App.Capture.Active
+            captureActive := false
+            if IsObject(this.App) && this.App.HasOwnProp("Capture")
+                    && IsObject(this.App.Capture) {
+                capture := this.App.Capture
+                captureActive := (capture.HasMethod("IsInputBlocked")
+                    ? capture.IsInputBlocked() : !!capture.Active)
+                    || (capture.HasOwnProp("SuspensionOwned")
+                        && capture.SuspensionOwned)
+            }
             if captureActive
                 return true
             ; 当前只有输入录制会正常持有整个运行时的暂停状态；录制结束后，
@@ -376,6 +386,7 @@ class CompositeInactiveRuntime {
         return true
     }
     RecoverAfterResume() => true
+    ObserveInputEvent(*) => false
     GetCapabilities() => Map()
     Shutdown() => true
 }

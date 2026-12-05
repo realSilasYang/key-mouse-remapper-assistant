@@ -311,6 +311,24 @@ class InterceptionService {
 
     StopRuntime() => this.StopConsumer("runtime")
 
+    RefreshRuntimeFilters() {
+        if this.Disposed || this.ConsumerMode != "runtime"
+                || !this.ConsumerContext
+                || this.ConsumerPredicateCallbacks.Length < 2
+            return false
+        try {
+            this.Call("set_filter", "Ptr", this.ConsumerContext,
+                "Ptr", this.ConsumerPredicateCallbacks[1],
+                "UShort", InterceptionService.AllFilter)
+            this.Call("set_filter", "Ptr", this.ConsumerContext,
+                "Ptr", this.ConsumerPredicateCallbacks[2],
+                "UShort", InterceptionService.MouseButtonAndWheelFilter)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     StartConsumer(mode, deviceNumbers) {
         if this.Disposed
             throw Error("Interception 服务已经释放。")

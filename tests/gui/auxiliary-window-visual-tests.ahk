@@ -79,7 +79,13 @@ RunAuxiliaryWindowVisualTests() {
         MappingWindow.Colors := UiThemeService.GetPalette()
         ownerWindow := AuxiliaryVisualOwner()
         if EnvGet("SETTINGS_TAB_LAYOUT_ONLY") == "1" {
-            VerifySettingsTabLanguagesAndScales(ownerWindow)
+            ValidateStandbyAuxiliaryWindows(ownerWindow)
+        VerifySettingsTabLanguagesAndScales(ownerWindow)
+        AuxiliaryVisualAssert(!DarkComboBoxListThemeRegistry.ComboHandles.Count
+                && !DarkComboBoxListThemeRegistry.ListHandles.Count
+                && !DarkComboBoxListThemeRegistry.ComboMaxRows.Count
+                && !DarkComboBoxListThemeRegistry.MessageRegistered,
+            "Disposing auxiliary windows left stale ComboBox theme hooks registered.")
             ReportAuxiliaryVisualResult("PASS settings tab layout`n")
             return 0
         }
@@ -878,6 +884,13 @@ RunAuxiliaryWindowVisualTests() {
                 settingsVisualDialog.ThemeIcon,
                 settingsVisualDialog.ScaleIcon], 28)
         ValidateSettingsFontDropDown(settingsVisualDialog)
+        for comboControl in [settingsVisualDialog.LanguageDropDown,
+                settingsVisualDialog.FontDropDown,
+                settingsVisualDialog.ThemeDropDown,
+                settingsVisualDialog.ScaleDropDown,
+                settingsVisualDialog.OsdColorPresetDropDown]
+            ValidateComboBoxOwnerDrawContrast(settingsVisualDialog.Gui,
+                comboControl, "SettingsWindow")
         settingsVisualDialog.SwitchTab(3)
         promptsEditorDialog := AIPromptsEditor(settingsVisualDialog,
             AIService.DefaultGeneratePrompt, AIService.DefaultOptimizePrompt,
@@ -1120,6 +1133,8 @@ RunAuxiliaryWindowVisualTests() {
         AssertControlPrecedes(eventVisualDialog.DetailEdit, eventVisualDialog.Status,
             "The event detail editor overlaps the status line.")
         ValidateEventViewerRowState(eventVisualDialog)
+        ValidateComboBoxOwnerDrawContrast(eventVisualDialog.Gui,
+            eventVisualDialog.FilterDropDown, "EventViewerWindow")
         AssertRegisteredSelectableEdit(eventVisualDialog.Interactions,
             eventVisualDialog.DetailEdit, "event detail")
         ValidateEventViewerWindowHierarchy(eventVisualDialog, ownerWindow)
@@ -1208,7 +1223,13 @@ RunAuxiliaryWindowVisualTests() {
         helpVisualDialog.Dispose(false)
         helpVisualDialog := ""
 
+        ValidateStandbyAuxiliaryWindows(ownerWindow)
         VerifySettingsTabLanguagesAndScales(ownerWindow)
+        AuxiliaryVisualAssert(!DarkComboBoxListThemeRegistry.ComboHandles.Count
+                && !DarkComboBoxListThemeRegistry.ListHandles.Count
+                && !DarkComboBoxListThemeRegistry.ComboMaxRows.Count
+                && !DarkComboBoxListThemeRegistry.MessageRegistered,
+            "Disposing auxiliary windows left stale ComboBox theme hooks registered.")
 
         ReportAuxiliaryVisualResult("PASS auxiliary window visuals`n")
     } catch as testError {
@@ -1519,44 +1540,189 @@ AssertRegisteredSelectableEdit(interactions, control, context) {
         NumGet(oldStart, 0, "UInt"), NumGet(oldEnd, 0, "UInt"), , hwnd)
 }
 
-ValidateSettingsFontDropDown(settingsWindow) {
-    AuxiliaryVisualAssert(settingsWindow.FontValues.Length > 6,
+ValidateSettingsFontDropDown(dialog) {
+    AuxiliaryVisualAssert(dialog.FontValues.Length > 6,
         "The settings font drop-down did not enumerate installed fonts.")
-    settingsWindow.FontDropDown.Value := Min(3,
-        settingsWindow.FontValues.Length)
-    selectedFontBeforeRefresh := settingsWindow.FontValues[
-        settingsWindow.FontDropDown.Value]
-    expectedTopIndex := Min(5, settingsWindow.FontValues.Length - 1)
+    dialog.FontDropDown.Value := Min(3,
+        dialog.FontValues.Length)
+    selectedFontBeforeRefresh := dialog.FontValues[
+        dialog.FontDropDown.Value]
+    expectedTopIndex := Min(5, dialog.FontValues.Length - 1)
     SendMessage(Win32.CB_SETTOPINDEX, expectedTopIndex, 0,
-        settingsWindow.FontDropDown.Hwnd)
+        dialog.FontDropDown.Hwnd)
     fontControlId := DllCall("user32\GetDlgCtrlID", "Ptr",
-        settingsWindow.FontDropDown.Hwnd, "Int")
-    DllCall("user32\SendMessageW", "Ptr", settingsWindow.Gui.Hwnd,
+        dialog.FontDropDown.Hwnd, "Int")
+    DllCall("user32\SendMessageW", "Ptr", dialog.Gui.Hwnd,
         "UInt", Win32.WM_COMMAND, "Ptr", fontControlId
             | (Win32.CBN_CLOSEUP << 16),
-        "Ptr", settingsWindow.FontDropDown.Hwnd, "Ptr")
-    AuxiliaryVisualAssert(settingsWindow.FontDropDownTopIndex
+        "Ptr", dialog.FontDropDown.Hwnd, "Ptr")
+    AuxiliaryVisualAssert(dialog.FontDropDownTopIndex
             == expectedTopIndex,
         "The settings font drop-down did not capture its scroll position.")
 
     LocalizationService.InstalledUiFonts := ["__Stale_Font_Cache__"]
-    DllCall("user32\SendMessageW", "Ptr", settingsWindow.Gui.Hwnd,
+    DllCall("user32\SendMessageW", "Ptr", dialog.Gui.Hwnd,
         "UInt", Win32.WM_COMMAND, "Ptr", fontControlId
             | (Win32.CBN_DROPDOWN << 16),
-        "Ptr", settingsWindow.FontDropDown.Hwnd, "Ptr")
+        "Ptr", dialog.FontDropDown.Hwnd, "Ptr")
     staleFontPresent := false
-    for fontValue in settingsWindow.FontValues {
+    for fontValue in dialog.FontValues {
         if fontValue == "__Stale_Font_Cache__" {
             staleFontPresent := true
             break
         }
     }
     AuxiliaryVisualAssert(!staleFontPresent
-            && settingsWindow.FontValues[
-                settingsWindow.FontDropDown.Value] == selectedFontBeforeRefresh
+            && dialog.FontValues[
+                dialog.FontDropDown.Value] == selectedFontBeforeRefresh
             && SendMessage(Win32.CB_GETTOPINDEX, 0, 0,
-                settingsWindow.FontDropDown.Hwnd) == expectedTopIndex,
+                dialog.FontDropDown.Hwnd) == expectedTopIndex,
         "The settings font drop-down did not refresh while preserving state.")
+    AssertComboBoxExpandsWithVisibleRows(dialog.FontDropDown.Hwnd,
+        Min(SettingsWindow.FontDropDownRows, dialog.FontValues.Length),
+        "SettingsWindow.FontDropDown after CBN_DROPDOWN refresh")
+    previousEnableOsd := dialog.App.Settings.HasOwnProp(
+        "EnableKeystrokeOsd") ? dialog.App.Settings.EnableKeystrokeOsd
+            : false
+    try {
+        dialog.App.Settings.EnableKeystrokeOsd := true
+        candidate := dialog.GetCandidate()
+        AuxiliaryVisualAssert(candidate.HasOwnProp("EnableKeystrokeOsd")
+                && candidate.EnableKeystrokeOsd == true,
+            "SettingsWindow.GetCandidate() wiped EnableKeystrokeOsd when saving settings.")
+    } finally {
+        dialog.App.Settings.EnableKeystrokeOsd := previousEnableOsd
+    }
+}
+
+ValidateComboBoxOwnerDrawContrast(parentGui, comboControl, label) {
+    comboHwnd := comboControl.Hwnd
+    style := DllCall("user32\GetWindowLongPtrW", "Ptr", comboHwnd,
+        "Int", Win32.GWL_STYLE, "Ptr")
+    AuxiliaryVisualAssert((style & 0x0210) == 0x0210,
+        label " DropDownList is missing CBS_OWNERDRAWFIXED | CBS_HASSTRINGS.")
+    itemCount := SendMessage(0x0146, 0, 0, , comboHwnd) ; CB_GETCOUNT
+    expectedMinRows := Min(Max(1, itemCount), 12)
+    AssertComboBoxExpandsWithVisibleRows(comboHwnd, expectedMinRows, label)
+
+    maxRows := DarkComboBoxListThemeRegistry.ComboMaxRows.Has(comboHwnd)
+        ? DarkComboBoxListThemeRegistry.ComboMaxRows[comboHwnd] : 0
+    previousTheme := UiThemeService.GetRequestedTheme()
+    try {
+        for mode in ["dark", "light"] {
+            UiThemeService.Configure(mode)
+            ApplyDarkComboBoxTheme(comboHwnd, maxRows)
+            unselectedProbe := RenderComboBoxDrawItemProbe(parentGui.Hwnd,
+                comboHwnd, 0, 0)
+            selectedItemIdx := SendMessage(0x0146, 0, 0, , comboHwnd) > 5
+                ? 5 : 0 ; CB_GETCOUNT: probe row 6 (e.g. 日本語) when present
+            selectedProbe := RenderComboBoxDrawItemProbe(parentGui.Hwnd,
+                comboHwnd, selectedItemIdx, 0x0001) ; ODS_SELECTED
+            expectedUnselectedBg := ColorRef(UiThemeService.Color("Surface"))
+            expectedSelectedBg := ColorRef(UiThemeService.Color(
+                mode == "dark" ? "TabActive" : "MenuHover"))
+
+            AuxiliaryVisualAssert(unselectedProbe.Background == expectedUnselectedBg
+                    && unselectedProbe.MaxContrast >= 260,
+                Format("{1} ({2}) unselected ComboBox item lacked readable contrast: bg=0x{3:06X}, maxContrast={4}.",
+                    label, mode, unselectedProbe.Background,
+                    unselectedProbe.MaxContrast))
+            AuxiliaryVisualAssert(selectedProbe.Background == expectedSelectedBg
+                    && (mode != "dark" || selectedProbe.Background != 0xFFFFFF)
+                    && selectedProbe.MaxContrast >= 260,
+                Format("{1} ({2}) highlighted ComboBox item had unreadable highlight/text contrast: bg=0x{3:06X}, maxContrast={4}.",
+                    label, mode, selectedProbe.Background,
+                    selectedProbe.MaxContrast))
+        }
+    } finally {
+        UiThemeService.Configure(previousTheme)
+        ApplyDarkComboBoxTheme(comboHwnd, maxRows)
+    }
+}
+
+AssertComboBoxExpandsWithVisibleRows(comboHwnd, minimumRows, label) {
+    handles := GetComboBoxThemeHandles(comboHwnd)
+    AuxiliaryVisualAssert(handles.List
+            && DllCall("user32\IsWindow", "Ptr", handles.List, "Int"),
+        label " ComboBox has no valid popup list window.")
+    itemHeight := Max(18, SendMessage(0x0154, 0, 0, , comboHwnd)) ; CB_GETITEMHEIGHT
+    SendMessage(0x014F, 1, 0, , comboHwnd) ; CB_SHOWDROPDOWN(true)
+    try {
+        droppedState := SendMessage(0x0157, 0, 0, , comboHwnd) ; CB_GETDROPPEDSTATE
+        listVisible := DllCall("user32\IsWindowVisible",
+            "Ptr", handles.List, "Int")
+        listRect := Buffer(16, 0)
+        DllCall("user32\GetWindowRect", "Ptr", handles.List,
+            "Ptr", listRect.Ptr, "Int")
+        listHeight := NumGet(listRect, 12, "Int") - NumGet(listRect, 4, "Int")
+        minimumHeight := minimumRows * itemHeight - 6
+        AuxiliaryVisualAssert(droppedState && listVisible
+                && listHeight >= minimumHeight,
+            Format("{1} failed to expand to {2} visible rows: dropped={3}, visible={4}, listHeight={5}px (expected >= {6}px).",
+                label, minimumRows, droppedState, listVisible,
+                listHeight, minimumHeight))
+    } finally {
+        SendMessage(0x014F, 0, 0, , comboHwnd) ; CB_SHOWDROPDOWN(false)
+    }
+}
+
+RenderComboBoxDrawItemProbe(parentHwnd, comboHwnd, itemIndex, itemState) {
+    width := 260
+    height := Max(24, SendMessage(0x0154, 0, 0, , comboHwnd)) ; CB_GETITEMHEIGHT
+    screenDc := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+    memDc := DllCall("gdi32\CreateCompatibleDC", "Ptr", screenDc, "Ptr")
+    bmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", screenDc,
+        "Int", width, "Int", height, "Ptr")
+    oldBmp := DllCall("gdi32\SelectObject", "Ptr", memDc, "Ptr", bmp, "Ptr")
+    try {
+        drawStruct := Buffer(A_PtrSize == 8 ? 64 : 48, 0)
+        ctrlId := DllCall("user32\GetDlgCtrlID", "Ptr", comboHwnd, "Int")
+        hwndOffset := A_PtrSize == 8 ? 24 : 20
+        hdcOffset := hwndOffset + A_PtrSize
+        rcOffset := hdcOffset + A_PtrSize
+        NumPut("UInt", 3, drawStruct, 0) ; ODT_COMBOBOX
+        NumPut("UInt", ctrlId, drawStruct, 4)
+        NumPut("Int", itemIndex, drawStruct, 8)
+        NumPut("UInt", 1, drawStruct, 12) ; ODA_DRAWENTIRE
+        NumPut("UInt", itemState, drawStruct, 16)
+        NumPut("Ptr", comboHwnd, drawStruct, hwndOffset)
+        NumPut("Ptr", memDc, drawStruct, hdcOffset)
+        NumPut("Int", 0, "Int", 0, "Int", width, "Int", height,
+            drawStruct, rcOffset)
+        SendMessage(0x002B, ctrlId, drawStruct.Ptr, , parentHwnd) ; WM_DRAWITEM
+
+        bgColor := DllCall("gdi32\GetPixel", "Ptr", memDc,
+            "Int", width - 3, "Int", 2, "UInt")
+        bgR := bgColor & 0xFF
+        bgG := (bgColor >> 8) & 0xFF
+        bgB := (bgColor >> 16) & 0xFF
+        maxContrast := 0
+        scanYStart := Max(2, height // 4)
+        scanYEnd := Min(height - 2, (height * 3) // 4)
+        y := scanYStart
+        while y <= scanYEnd {
+            x := 4
+            while x <= 140 {
+                px := DllCall("gdi32\GetPixel", "Ptr", memDc,
+                    "Int", x, "Int", y, "UInt")
+                if px != bgColor && px != 0xFFFFFFFF {
+                    diff := Abs((px & 0xFF) - bgR)
+                        + Abs(((px >> 8) & 0xFF) - bgG)
+                        + Abs(((px >> 16) & 0xFF) - bgB)
+                    if diff > maxContrast
+                        maxContrast := diff
+                }
+                x += 2
+            }
+            y += 2
+        }
+        return {Background: bgColor, MaxContrast: maxContrast}
+    } finally {
+        DllCall("gdi32\SelectObject", "Ptr", memDc, "Ptr", oldBmp, "Ptr")
+        DllCall("gdi32\DeleteObject", "Ptr", bmp, "Int")
+        DllCall("gdi32\DeleteDC", "Ptr", memDc, "Int")
+        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screenDc)
+    }
 }
 
 ValidateEventViewerWindowHierarchy(viewer, ownerWindow) {
@@ -1903,6 +2069,77 @@ AssertSettingsTabTextFits(window, labels) {
             "Settings tab " A_Index " clips '" labels[A_Index]
                 "': " availableTextWidth "px available, " textWidth
                 "px required.")
+    }
+}
+
+ValidateStandbyAuxiliaryWindows(ownerWindow) {
+    ownerHwnd := ownerWindow.Gui.Hwnd
+    standbySettings := SettingsWindow(ownerWindow, 1, true, true)
+    standbySupport := SupportInfoWindow(ownerWindow, true)
+    standbyHelp := HelpWindow(ownerWindow, true)
+    standbyAbout := AboutWindow(ownerWindow, true)
+    previousAIModel := ownerWindow.App.Settings.AIModel
+    previousShowAtStartup := ownerWindow.App.Settings.ShowAtStartup
+    try {
+        AuxiliaryVisualAssert(DllCall("user32\IsWindowEnabled",
+                "Ptr", ownerHwnd, "Int") != 0
+            && !DllCall("user32\IsWindowVisible",
+                "Ptr", standbySettings.Gui.Hwnd, "Int")
+            && standbySettings.TabBuilt[1] && standbySettings.TabBuilt[2]
+            && standbySettings.TabBuilt[3] && standbySettings.TabBuilt[4]
+            && standbySettings.TabBuilt[5],
+            "Standby SettingsWindow locked its owner early, became visible early, or failed to prebuild all five tabs.")
+
+        ownerWindow.App.Settings.AIModel := "standby-synced-model"
+        ownerWindow.App.Settings.ShowAtStartup := true
+        standbySettings.Show(3)
+        AuxiliaryVisualAssert(!DllCall("user32\IsWindowEnabled",
+                "Ptr", ownerHwnd, "Int")
+            && DllCall("user32\IsWindowVisible",
+                "Ptr", standbySettings.Gui.Hwnd, "Int")
+            && standbySettings.ActiveTab == 3
+            && standbySettings.AIModelInput.Edit.Value
+                == "standby-synced-model"
+            && standbySettings.ShowAtStartupCheck.Value == 1,
+            "Revealing standby SettingsWindow did not lock its owner or sync updated settings.")
+        for tabIdx in [1, 2, 3, 4, 5] {
+            standbySettings.SwitchTab(tabIdx)
+            ValidateAuxiliaryWindow(standbySettings.Gui,
+                "standby settings tab " tabIdx)
+        }
+        standbySettings.Dispose(false)
+        standbySettings := ""
+        AuxiliaryVisualAssert(DllCall("user32\IsWindowEnabled",
+            "Ptr", ownerHwnd, "Int") != 0,
+            "Closing revealed standby SettingsWindow did not re-enable its owner.")
+
+        for entry in [
+                {Label: "standby support", Win: standbySupport},
+                {Label: "standby help", Win: standbyHelp},
+                {Label: "standby about", Win: standbyAbout}] {
+            AuxiliaryVisualAssert(DllCall("user32\IsWindowEnabled",
+                "Ptr", ownerHwnd, "Int") != 0,
+                entry.Label " disabled its owner before Show().")
+            entry.Win.Show()
+            AuxiliaryVisualAssert(!DllCall("user32\IsWindowEnabled",
+                    "Ptr", ownerHwnd, "Int")
+                && DllCall("user32\IsWindowVisible",
+                    "Ptr", entry.Win.Gui.Hwnd, "Int"),
+                entry.Label " did not lock its owner or become visible on Show().")
+            ValidateAuxiliaryWindow(entry.Win.Gui, entry.Label)
+            entry.Win.Dispose(false)
+        }
+        standbySupport := ""
+        standbyHelp := ""
+        standbyAbout := ""
+    } finally {
+        ownerWindow.App.Settings.AIModel := previousAIModel
+        ownerWindow.App.Settings.ShowAtStartup := previousShowAtStartup
+        for candidate in [standbySettings, standbySupport,
+                standbyHelp, standbyAbout] {
+            if IsObject(candidate)
+                try candidate.Dispose(false)
+        }
     }
 }
 

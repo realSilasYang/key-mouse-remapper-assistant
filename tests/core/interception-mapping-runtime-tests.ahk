@@ -258,6 +258,44 @@ try {
         "Suspending the Interception runtime did not release held output.")
     runtime.Shutdown()
 
+    identifyService := InterceptionRuntimeChordServiceProbe()
+    identifyService.IdentifyActive := true
+    identifyRuntime := InterceptionRuntimeProbe(app, identifyService)
+    identifyRuntime.Suspended := true
+    identifyRuntime.ApplyMappings([mapping])
+    identifyRuntime.Suspended := false
+    InterceptionRuntimeAssert(identifyRuntime.EnsureRunning("window_activation")
+            && !identifyRuntime.ContextActive
+            && identifyService.StartCount == 0,
+        "Interception EnsureRunning stole context while device identification was active.")
+    identifyRuntime.CurrentDevice := 11
+    InterceptionRuntimeAssert(identifyRuntime.SendKeyEvent("LWin", "down")
+            && identifyRuntime.SendKeyEvent("LWin", "up")
+            && identifyService.KeyEvents.Length == 0
+            && identifyRuntime.Dispatches.Length == 2,
+        "Interception mouse-device Win output did not fall back to standard key dispatch.")
+    identifyRuntime.Shutdown()
+
+    resumeService := InterceptionRuntimeServiceProbe()
+    resumeRuntime := InterceptionRuntimeProbe(app, resumeService)
+    resumeRuntime.ApplyMappings([mapping])
+    InterceptionRuntimeAssert(resumeRuntime.ContextActive
+            && resumeService.RefreshCount == 0,
+        "Initial ApplyMappings unexpectedly triggered filter refresh.")
+    InterceptionRuntimeAssert(resumeRuntime.EnsureRunning("window_activation")
+            && resumeService.RefreshCount == 0,
+        "Routine window activation unnecessarily refreshed Interception filters.")
+    InterceptionRuntimeAssert(resumeRuntime.EnsureRunning("power_resume")
+            && resumeRuntime.EnsureRunning("session_unlock")
+            && resumeRuntime.EnsureRunning("time_gap")
+            && resumeService.RefreshCount == 3,
+        "Modern Standby / session unlock / watchdog recovery did not refresh Interception filters.")
+    resumeRuntime.Polling := true
+    InterceptionRuntimeAssert(!resumeRuntime.Poll(),
+        "Re-entrant Poll() call was not blocked by Polling guard.")
+    resumeRuntime.Polling := false
+    resumeRuntime.Shutdown()
+
     FileAppend("PASS interception-mapping-runtime`n", "*")
     ExitApp(0)
 } catch as testError {
@@ -362,6 +400,7 @@ class InterceptionRuntimeServiceProbe {
     __New() {
         this.StartCount := 0
         this.StopCount := 0
+        this.RefreshCount := 0
         this.SendCount := 0
         this.SentStrokes := []
         this.KeyEvents := []
@@ -370,6 +409,10 @@ class InterceptionRuntimeServiceProbe {
     StartRuntime(deviceNumbers) {
         this.StartCount++
         this.DeviceNumbers := deviceNumbers.Clone()
+        return true
+    }
+    RefreshRuntimeFilters() {
+        this.RefreshCount++
         return true
     }
     StopRuntime() {

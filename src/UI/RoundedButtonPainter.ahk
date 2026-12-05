@@ -261,6 +261,9 @@ class TextVisualAlignment {
 
 class RoundedButtonPainter {
     static RadiusDip := 6
+    static SharedModuleHandle := 0
+    static SharedToken := 0
+    static CleanupRegistered := false
 
     __New(parentColor) {
         this.ParentColor := parentColor
@@ -269,10 +272,12 @@ class RoundedButtonPainter {
         this.Ready := this.Start()
     }
 
-    Start() {
-        this.ModuleHandle := DllCall("kernel32\LoadLibraryExW",
+    static EnsureSharedGdiplus() {
+        if this.SharedModuleHandle && this.SharedToken
+            return true
+        moduleHandle := DllCall("kernel32\LoadLibraryExW",
             "WStr", "gdiplus.dll", "Ptr", 0, "UInt", 0x00000800, "Ptr")
-        if !this.ModuleHandle
+        if !moduleHandle
             return false
         startupInput := Buffer(A_PtrSize == 8 ? 24 : 16, 0)
         NumPut("UInt", 1, startupInput, 0)
@@ -280,26 +285,40 @@ class RoundedButtonPainter {
         status := DllCall("gdiplus\GdiplusStartup", "UPtr*", &token,
             "Ptr", startupInput, "Ptr", 0, "UInt")
         if status || !token {
-            DllCall("kernel32\FreeLibrary", "Ptr", this.ModuleHandle)
-            this.ModuleHandle := 0
+            DllCall("kernel32\FreeLibrary", "Ptr", moduleHandle)
             return false
         }
-        this.Token := token
+        this.SharedModuleHandle := moduleHandle
+        this.SharedToken := token
+        if !this.CleanupRegistered {
+            OnExit(ObjBindMethod(this, "ShutdownSharedGdiplus"))
+            this.CleanupRegistered := true
+        }
+        return true
+    }
+
+    static ShutdownSharedGdiplus(*) {
+        if this.SharedToken {
+            try DllCall("gdiplus\GdiplusShutdown", "UPtr", this.SharedToken)
+            this.SharedToken := 0
+        }
+        if this.SharedModuleHandle {
+            try DllCall("kernel32\FreeLibrary", "Ptr", this.SharedModuleHandle)
+            this.SharedModuleHandle := 0
+        }
+    }
+
+    Start() {
+        if !RoundedButtonPainter.EnsureSharedGdiplus()
+            return false
+        this.ModuleHandle := RoundedButtonPainter.SharedModuleHandle
+        this.Token := RoundedButtonPainter.SharedToken
         return true
     }
 
     Shutdown() {
-        token := this.Token
-        if token {
-            DllCall("gdiplus\GdiplusShutdown", "UPtr", token)
-            this.Token := 0
-        }
-        if this.ModuleHandle {
-            if !DllCall("kernel32\FreeLibrary", "Ptr", this.ModuleHandle,
-                    "Int")
-                throw OSError(A_LastError, "无法释放 GDI+ 模块。")
-            this.ModuleHandle := 0
-        }
+        this.Token := 0
+        this.ModuleHandle := 0
         this.Ready := false
         return true
     }

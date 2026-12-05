@@ -123,7 +123,19 @@ class UiThemeService {
     }
 
     static GetPalette() {
-        palette := this.IsDark() ? this.DarkPalette() : this.LightPalette()
+        static darkObject := 0
+        static lightObject := 0
+        if this.IsDark() {
+            if !IsObject(darkObject)
+                darkObject := this.BuildPaletteObject(this.DarkPalette())
+            return darkObject
+        }
+        if !IsObject(lightObject)
+            lightObject := this.BuildPaletteObject(this.LightPalette())
+        return lightObject
+    }
+
+    static BuildPaletteObject(palette) {
         return {
             Window: palette["Window"], Surface: palette["Surface"],
             Input: palette["Input"], Toolbar: palette["Toolbar"],

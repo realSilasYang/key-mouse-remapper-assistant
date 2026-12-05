@@ -239,9 +239,6 @@ class KeystrokeOsdService {
     }
 
     Stop() {
-        if !this.Active
-            return true
-
         if IsObject(this.Hook) {
             try this.Hook.Stop()
             this.Hook := ""
@@ -264,8 +261,44 @@ class KeystrokeOsdService {
         return true
     }
 
+    IsCaptureBlocking() {
+        if !IsObject(this.App) || !this.App.HasOwnProp("Capture")
+                || !IsObject(this.App.Capture)
+            return false
+        capture := this.App.Capture
+        return capture.HasMethod("IsInputBlocked")
+            ? capture.IsInputBlocked() : !!capture.Active
+    }
+
     Toggle() {
         return this.Active ? this.Stop() : this.Start()
+    }
+
+    RecoverAfterResume() {
+        if !this.Active
+            return true
+        this.OrderedKeys := []
+        this.PendingText := ""
+        this.LastText := ""
+        hookOk := true
+        if !IsObject(this.Hook) || !this.Hook.InProgress {
+            if IsObject(this.Hook) {
+                try this.Hook.Stop()
+                this.Hook := ""
+            }
+            this.Hook := InputHook("V I2")
+            this.Hook.OnKeyDown := ObjBindMethod(this, "OnKeyDown")
+            this.Hook.OnKeyUp := ObjBindMethod(this, "OnKeyUp")
+            this.Hook.KeyOpt("{All}", "N")
+            try this.Hook.Start()
+            catch {
+                this.Hook := ""
+                hookOk := false
+            }
+        }
+        this.StopMouseHook()
+        mouseOk := this.StartMouseHook()
+        return hookOk && mouseOk
     }
 
     StartMouseHook() {
@@ -311,8 +344,7 @@ class KeystrokeOsdService {
                 "Int", code, "Ptr", message, "Ptr", eventData, "Ptr")
         }
 
-        if IsObject(this.App) && this.App.HasOwnProp("Capture")
-                && IsObject(this.App.Capture) && this.App.Capture.Active {
+        if this.IsCaptureBlocking() {
             return DllCall("user32\CallNextHookEx", "Ptr", this.MouseHook,
                 "Int", code, "Ptr", message, "Ptr", eventData, "Ptr")
         }
@@ -356,11 +388,7 @@ class KeystrokeOsdService {
     }
 
     OnMouseDown(btnName) {
-        if !this.Active
-            return
-
-        if IsObject(this.App) && this.App.HasOwnProp("Capture")
-                && IsObject(this.App.Capture) && this.App.Capture.Active
+        if !this.Active || this.IsCaptureBlocking()
             return
 
         this.RegisterInputDown(btnName)
@@ -371,11 +399,7 @@ class KeystrokeOsdService {
     }
 
     OnKeyDown(ih, VK, SC) {
-        if !this.Active
-            return
-
-        if IsObject(this.App) && this.App.HasOwnProp("Capture")
-                && IsObject(this.App.Capture) && this.App.Capture.Active
+        if !this.Active || this.IsCaptureBlocking()
             return
 
         rawKeyName := GetKeyName(Format("vk{:x}sc{:x}", VK, SC))
@@ -584,9 +608,12 @@ class KeystrokeOsdService {
                     i--
                     continue
                 } else {
-                    alpha := Round(255 * (1 - fadeElapsed / card.FadeDuration))
-                    card.Alpha := Max(0, Min(255, alpha))
-                    try WinSetTransparent(card.Alpha, card.Hwnd)
+                    alpha := Max(0, Min(255,
+                        Round(255 * (1 - fadeElapsed / card.FadeDuration))))
+                    if alpha != card.Alpha {
+                        card.Alpha := alpha
+                        try WinSetTransparent(alpha, card.Hwnd)
+                    }
                     anyFading := true
                 }
             }

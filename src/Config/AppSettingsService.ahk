@@ -35,6 +35,16 @@ class AppSettingsService {
                 snapshot := ""
             }
             values := this.ParseSnapshot(snapshot)
+            fallbackOffsetX := String(this.NormalizeInteger(
+                this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetRight", "0"),
+                -1000, 1000, 0) - this.NormalizeInteger(
+                this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetLeft", "0"),
+                -1000, 1000, 0))
+            fallbackOffsetY := String(this.NormalizeInteger(
+                this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetDown", "0"),
+                -1000, 1000, 0) - this.NormalizeInteger(
+                this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetUp", "0"),
+                -1000, 1000, 0))
             return this.Normalize({
                 UiLanguage: this.ReadSnapshotValue(values, "Appearance",
                     "UiLanguage", "auto"),
@@ -78,9 +88,9 @@ class AppSettingsService {
                 KeystrokeOsdPosition: this.ReadSnapshotValue(values, "KeystrokeOsd",
                     "Position", AppSettingsService.DefaultKeystrokeOsdPosition),
                 KeystrokeOsdOffsetX: this.ReadSnapshotValue(values, "KeystrokeOsd",
-                    "OffsetX", String(Integer(this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetRight", "0")) - Integer(this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetLeft", "0")))),
+                    "OffsetX", fallbackOffsetX),
                 KeystrokeOsdOffsetY: this.ReadSnapshotValue(values, "KeystrokeOsd",
-                    "OffsetY", String(Integer(this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetDown", "0")) - Integer(this.ReadSnapshotValue(values, "KeystrokeOsd", "OffsetUp", "0")))),
+                    "OffsetY", fallbackOffsetY),
                 KeystrokeOsdOffsetUp: this.ReadSnapshotValue(values, "KeystrokeOsd",
                     "OffsetUp", "0"),
                 KeystrokeOsdOffsetDown: this.ReadSnapshotValue(values, "KeystrokeOsd",
@@ -111,6 +121,18 @@ class AppSettingsService {
     }
 
     Normalize(settings) {
+        fallbackRight := this.NormalizeInteger(
+            this.GetProperty(settings, "KeystrokeOsdOffsetRight", 0),
+            -1000, 1000, 0)
+        fallbackLeft := this.NormalizeInteger(
+            this.GetProperty(settings, "KeystrokeOsdOffsetLeft", 0),
+            -1000, 1000, 0)
+        fallbackDown := this.NormalizeInteger(
+            this.GetProperty(settings, "KeystrokeOsdOffsetDown", 0),
+            -1000, 1000, 0)
+        fallbackUp := this.NormalizeInteger(
+            this.GetProperty(settings, "KeystrokeOsdOffsetUp", 0),
+            -1000, 1000, 0)
         return {
             UiLanguage: LocalizationService.NormalizeLanguage(
                 this.GetProperty(settings, "UiLanguage", "auto")),
@@ -144,11 +166,12 @@ class AppSettingsService {
             EventViewerAutoScroll: this.NormalizeBoolean(
                 this.GetProperty(settings, "EventViewerAutoScroll", false),
                 false),
-            AIAddress: Trim(String(this.GetProperty(settings, "AIAddress",
-                ""))),
-            AIKey: Trim(String(this.GetProperty(settings, "AIKey", ""))),
-            AIModel: Trim(String(this.GetProperty(settings, "AIModel",
-                ""))),
+            AIAddress: RegExReplace(Trim(String(this.GetProperty(settings,
+                "AIAddress", ""))), "[\r\n]+", ""),
+            AIKey: RegExReplace(Trim(String(this.GetProperty(settings,
+                "AIKey", ""))), "[\r\n]+", ""),
+            AIModel: RegExReplace(Trim(String(this.GetProperty(settings,
+                "AIModel", ""))), "[\r\n]+", ""),
             AITimeoutS: this.NormalizeInteger(
                 this.GetProperty(settings, "AITimeoutS",
                 AIService.DefaultTimeoutS), 1,
@@ -165,11 +188,11 @@ class AppSettingsService {
                     AppSettingsService.DefaultKeystrokeOsdPosition)),
             KeystrokeOsdOffsetX: (rawOffsetX := this.NormalizeInteger(
                 this.GetProperty(settings, "KeystrokeOsdOffsetX",
-                    (this.GetProperty(settings, "KeystrokeOsdOffsetRight", 0) - this.GetProperty(settings, "KeystrokeOsdOffsetLeft", 0))),
+                    fallbackRight - fallbackLeft),
                 -1000, 1000, AppSettingsService.DefaultKeystrokeOsdOffsetX)),
             KeystrokeOsdOffsetY: (rawOffsetY := this.NormalizeInteger(
                 this.GetProperty(settings, "KeystrokeOsdOffsetY",
-                    (this.GetProperty(settings, "KeystrokeOsdOffsetDown", 0) - this.GetProperty(settings, "KeystrokeOsdOffsetUp", 0))),
+                    fallbackDown - fallbackUp),
                 -1000, 1000, AppSettingsService.DefaultKeystrokeOsdOffsetY)),
             KeystrokeOsdOffsetUp: this.NormalizeInteger(
                 this.GetProperty(settings, "KeystrokeOsdOffsetUp",

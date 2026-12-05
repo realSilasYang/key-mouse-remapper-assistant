@@ -9,6 +9,8 @@ Assert(condition, message) {
         throw Error("Assertion failed: " message)
 }
 
+OnError((err, *) => (FileAppend(err.Message "`n" err.Stack "`n", "**"), ExitApp(1)))
+
 testApp := {Capture: {Active: false}}
 service := KeystrokeOsdService(testApp)
 
@@ -264,8 +266,33 @@ Assert(service.Gui == "", "service.Gui should be cleared")
 Assert(service.Stop(), "Service should stop successfully")
 Assert(!service.Active, "Service should be inactive after stop")
 
+; Test Preview cleanup when OSD is inactive
+service.Preview({
+    Position: "bottom-left", OffsetX: 0, OffsetY: 0,
+    OffsetUp: 0, OffsetDown: 0, OffsetLeft: 0, OffsetRight: 0,
+    FontSize: 12, BgColor: "2e3032", TextColor: "b3aea8", DisplayTimeMs: 1000
+})
+Assert(!service.Active && service.Cards.Length == 1,
+    "Preview while inactive should display a preview card without activating hooks")
+Assert(service.Stop(), "Stop while inactive should succeed")
+Assert(service.Cards.Length == 0 && !service.TimerResolutionActive,
+    "Stop while inactive should destroy preview cards and release high-precision timer")
+
+; Test IsCaptureBlocking during post-capture drain
+drainApp := {Capture: KeystrokeOsdDrainProbe()}
+drainService := KeystrokeOsdService(drainApp)
+Assert(drainService.IsCaptureBlocking(),
+    "IsCaptureBlocking should honor Capture.IsInputBlocked() during drain")
+
 ; Test Shutdown
 service.Shutdown()
 Assert(!service.Active, "Service should be inactive after shutdown")
 
 ExitApp(0)
+
+class KeystrokeOsdDrainProbe {
+    __New() {
+        this.Active := false
+    }
+    IsInputBlocked() => true
+}

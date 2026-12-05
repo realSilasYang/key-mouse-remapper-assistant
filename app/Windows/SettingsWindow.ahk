@@ -7,17 +7,21 @@ class SettingsWindow {
     static TabHorizontalPadding := 8
     static TabTextSlack := 4
     static SparseMenuTopOffset := 24
+    static FontDropDownRows := 12
     static AIConnectionStatusGap := 24
     static AIConnectionStatusRightMargin := 12
     static AIConnectionStatusTop := 48
     static AIConnectionStatusBottom := 296
-    __New(ownerWindow, initialTab := 1) {
+    __New(ownerWindow, initialTab := 1, prebuildAllTabs := false,
+            standby := false) {
         this.OwnerWindow := ownerWindow
         this.App := ownerWindow.App
         initialTab := Integer(initialTab)
         if initialTab < 1 || initialTab > 5
             throw ValueError("设置窗口初始选项卡无效。")
         this.InitialTab := initialTab
+        this.Standby := !!standby
+        this.PrebuildAllTabs := !!prebuildAllTabs || this.Standby
         this.Gui := ""
         this.OwnerLease := ""
         this.IconHandles := []
@@ -35,12 +39,14 @@ class SettingsWindow {
         this.TabButtonPages := []
         this.TabControls := []
         this.TabBuilt := []
+        this.TabAligned := []
         this.ActiveTab := 0
         this.FontDropDownCommandHandler := ObjBindMethod(this,
             "OnFontDropDownCommand")
         this.FontDropDownCommandRegistered := false
         this.FontRefreshInProgress := false
         this.FontDropDownTopIndex := 0
+        this.LoadedFontCacheRef := ""
         this.ShortcutFeedbackTimer := 0
         this.ShortcutFeedbackGeneration := 0
         this.AIConnectionStatusColorName := "Muted"
@@ -49,9 +55,14 @@ class SettingsWindow {
         this.AIConnectionRequestId := 0
         this.AIConnectionTestBusy := false
         this.ValidationStatusColorName := "Error"
-        try this.Build()
-        catch as buildError {
-            try this.Dispose()
+        try {
+            this.Build()
+            if this.Standby
+                PrepareStandbyWindow(this.Gui,
+                    "w" this.WindowWidth " h" this.WindowHeight,
+                    ObjBindMethod(this, "PrepareWindow"))
+        } catch as buildError {
+            try this.Dispose(false)
             throw buildError
         }
     }
@@ -66,10 +77,12 @@ class SettingsWindow {
         this.Gui := Gui("+Owner" this.OwnerWindow.Gui.Hwnd
             " +OwnDialogs -MinimizeBox -MaximizeBox", Tr("键鼠重映射小助手设置"))
         this.IconHandles := ApplyApplicationWindowIcon(this.Gui.Hwnd)
-        this.OwnerLease := WindowHierarchy.Acquire(this.OwnerWindow.Gui,
-            this.Gui.Hwnd)
-        if !this.OwnerLease
-            throw Error("无法建立设置窗口层级。")
+        if !this.Standby {
+            this.OwnerLease := WindowHierarchy.Acquire(this.OwnerWindow.Gui,
+                this.Gui.Hwnd)
+            if !this.OwnerLease
+                throw Error("无法建立设置窗口层级。")
+        }
         this.Gui.BackColor := colors.Window
         this.Gui.MarginX := 0
         this.Gui.MarginY := 0
@@ -80,6 +93,7 @@ class SettingsWindow {
         Loop 5 {
             this.TabControls.Push([])
             this.TabBuilt.Push(false)
+            this.TabAligned.Push(false)
         }
         this.Gui.SetFont("norm s10 c"
             UiThemeService.Color("TabText"), fontName)
@@ -126,6 +140,17 @@ class SettingsWindow {
         this.Gui.OnEvent("Close", ObjBindMethod(this, "RequestClose"))
         this.Gui.OnEvent("Escape", ObjBindMethod(this, "RequestClose"))
         this.SwitchTab(this.InitialTab)
+        if this.PrebuildAllTabs {
+            for tabIdx in [1, 2, 3, 4, 5] {
+                if !this.TabBuilt[tabIdx] {
+                    this.EnsureTabBuilt(tabIdx)
+                    for ctrl in this.TabControls[tabIdx]
+                        try ctrl.Visible := false
+                }
+            }
+            if this.TabBuilt[2]
+                this.RefreshStartupTaskStatus()
+        }
     }
 
     BuildInterceptionTab() {
@@ -364,20 +389,28 @@ class SettingsWindow {
             "type.svg", colors.FontIcon)
         this.FontLabel := this.AddMenuLabel(pageIndex, 136,
             Tr("界面内容字体："))
+        installedFonts := LocalizationService.GetInstalledUiFontNames()
+        cachedPaddedFonts := LocalizationService.GetPaddedInstalledUiFontLabels(
+            GetComboBoxDisplayPadding())
+        padding := GetComboBoxDisplayPadding()
         this.FontValues := ["auto"]
-        fontLabels := [Tr("跟随语言默认（{1}）",
-            LocalizationService.GetLanguageDefaultUiFontName())]
+        this.FontValues.Capacity := installedFonts.Length + 1
+        paddedFontLabels := [padding Tr("跟随语言默认（{1}）",
+            LocalizationService.GetLanguageDefaultUiFontName()) padding]
+        paddedFontLabels.Capacity := cachedPaddedFonts.Length + 1
         selectedFontIndex := 1
-        for installedFont in LocalizationService.GetInstalledUiFontNames() {
+        targetFontLower := StrLower(this.Original.UiFont)
+        for idx, installedFont in installedFonts {
             this.FontValues.Push(installedFont)
-            fontLabels.Push(installedFont)
-            if StrLower(installedFont) == StrLower(this.Original.UiFont)
+            paddedFontLabels.Push(cachedPaddedFonts[idx])
+            if StrLower(installedFont) == targetFontLower
                 selectedFontIndex := this.FontValues.Length
         }
-        fontDropDownRows := 12
+        this.LoadedFontCacheRef := LocalizationService.InstalledUiFonts
         this.FontDropDown := this.AddTabControl(pageIndex,
-            this.AddDropDown(0, 160, menuControlWidth,
-                fontLabels, selectedFontIndex, fontDropDownRows))
+            this.AddDropDownPadded(0, 160, menuControlWidth,
+                paddedFontLabels, selectedFontIndex,
+                SettingsWindow.FontDropDownRows))
         OnMessage(Win32.WM_COMMAND, this.FontDropDownCommandHandler)
         this.FontDropDownCommandRegistered := true
 
@@ -412,7 +445,8 @@ class SettingsWindow {
         this.ScaleDropDown := this.AddTabControl(pageIndex,
             this.AddDropDown(0, 296, menuControlWidth,
                 scaleLabels, selectedScale))
-        this.AlignAppearanceTabControls()
+        if this.ActiveTab != 0
+            this.AlignAppearanceTabControls()
         this.ApplySparseMenuTopSpacing(pageIndex)
         this.TabBuilt[pageIndex] := true
     }
@@ -1249,8 +1283,9 @@ class SettingsWindow {
             UiThemeService.Color("TabText"))
         this.Interactions.SetButtonTextLayout(button, "center",
             SettingsWindow.TabHorizontalPadding)
-        this.Interactions.SetButtonLucideIcon(button, iconName,
-            SettingsWindow.TabIconSize, SettingsWindow.TabIconGap, iconColor)
+        if this.ActiveTab != 0
+            this.Interactions.SetButtonLucideIcon(button, iconName,
+                SettingsWindow.TabIconSize, SettingsWindow.TabIconGap, iconColor)
         return button
     }
 
@@ -1366,13 +1401,17 @@ class SettingsWindow {
     }
 
     AddDropDown(x, y, width, labels, selectedIndex, rows := 0) {
+        return this.AddDropDownPadded(x, y, width,
+            AddComboBoxDisplayPadding(labels), selectedIndex, rows)
+    }
+
+    AddDropDownPadded(x, y, width, paddedLabels, selectedIndex, rows := 0) {
         colors := UiThemeService.GetPalette()
         rowOptions := rows > 0 ? " r" rows : ""
         dropDown := this.Gui.Add("DropDownList", "x" x " y" y " w" width
-            rowOptions " Choose" selectedIndex " Background" colors.Input
-            " c" colors.Text " -Border -E0x200",
-            AddComboBoxDisplayPadding(labels))
-        ApplyDarkComboBoxTheme(dropDown.Hwnd)
+            rowOptions " +0x0210 c" colors.Text " -Border -E0x200", [])
+        PopulateComboBoxItemsFast(dropDown, paddedLabels, selectedIndex)
+        ApplyDarkComboBoxTheme(dropDown.Hwnd, rows)
         return dropDown
     }
 
@@ -1492,34 +1531,57 @@ class SettingsWindow {
         try {
             if !this.EnsureTabBuilt(index)
                 return false
-            for tabIndex, controls in this.TabControls {
-                visible := tabIndex == index
-                for control in controls {
-                    controlVisible := visible
+            previousTab := this.ActiveTab
+            if previousTab >= 1 && previousTab <= this.TabControls.Length {
+                for control in this.TabControls[previousTab]
+                    try control.Visible := false
+                for control in this.TabControls[index] {
+                    controlVisible := true
                     if this.HasOwnProp("ShortcutFeedback")
                             && control == this.ShortcutFeedback
-                        controlVisible := visible
-                            && !!this.ShortcutFeedbackTimer
+                        controlVisible := !!this.ShortcutFeedbackTimer
                     else if this.HasOwnProp("ShortcutButton")
                             && control == this.ShortcutButton
-                        controlVisible := visible
-                            && !this.ShortcutFeedbackTimer
+                        controlVisible := !this.ShortcutFeedbackTimer
                     try control.Visible := controlVisible
+                }
+            } else {
+                for tabIndex, controls in this.TabControls {
+                    visible := tabIndex == index
+                    for control in controls {
+                        controlVisible := visible
+                        if this.HasOwnProp("ShortcutFeedback")
+                                && control == this.ShortcutFeedback
+                            controlVisible := visible
+                                && !!this.ShortcutFeedbackTimer
+                        else if this.HasOwnProp("ShortcutButton")
+                                && control == this.ShortcutButton
+                            controlVisible := visible
+                                && !this.ShortcutFeedbackTimer
+                        try control.Visible := controlVisible
+                    }
                 }
             }
             for buttonIndex, button in this.TabButtons {
-                active := this.TabButtonPages[buttonIndex] == index
-                this.ApplyTabButtonAppearance(buttonIndex, button, active)
+                pageIdx := this.TabButtonPages[buttonIndex]
+                if previousTab > 0 && pageIdx != previousTab && pageIdx != index
+                    continue
+                this.ApplyTabButtonAppearance(buttonIndex, button,
+                    pageIdx == index)
             }
             this.ActiveTab := index
-            if index == 1
+            if index == 1 && !this.TabAligned[1] {
                 this.AlignAppearanceTabControls()
-            else if index == 3
+                this.TabAligned[1] := true
+            } else if index == 3 && !this.TabAligned[3] {
                 this.AlignAITabControls()
-            else if index == 5
+                this.TabAligned[3] := true
+            } else if index == 5 && !this.TabAligned[5] {
                 this.AlignKeystrokeOsdTabControls()
-            else if index == 4
+                this.TabAligned[5] := true
+            } else if index == 4 {
                 this.RefreshInterceptionStatus()
+            }
             if index == 2
                 this.RefreshStartupTaskStatus()
             showActions := true
@@ -1530,21 +1592,152 @@ class SettingsWindow {
         } finally this.ResumeTabRedraw(redrawTransaction)
     }
 
-    Show() {
+    Show(targetTab := 0) {
         if this.Disposed
-            return
-        ShowPreparedWindow(this.Gui,
+            return false
+        if this.Standby {
+            if !this.OwnerLease {
+                this.OwnerLease := WindowHierarchy.Acquire(
+                    this.OwnerWindow.Gui, this.Gui.Hwnd)
+                if !this.OwnerLease
+                    throw Error("无法建立设置窗口层级。")
+            }
+            this.Standby := false
+            this.SyncFromLatestSettings(targetTab > 0
+                ? targetTab : this.InitialTab)
+            return RevealStandbyWindow(this.Gui, this.OwnerWindow.Gui)
+        }
+        if targetTab >= 1 && targetTab <= 5 && targetTab != this.ActiveTab
+            this.SwitchTab(targetTab)
+        return ShowPreparedWindow(this.Gui,
             "w" this.WindowWidth " h" this.WindowHeight,
             ObjBindMethod(this, "PrepareWindow"))
+    }
+
+    SyncFromLatestSettings(targetTab := 1) {
+        if this.Disposed
+            return false
+        this.Original := this.OwnerWindow.App.Settings
+        this.AIPromptDraft := this.Original.HasOwnProp("AIPrompt")
+            ? this.Original.AIPrompt : AIService.DefaultGeneratePrompt
+        this.AIOptimizePromptDraft := this.Original.HasOwnProp(
+            "AIOptimizePrompt") ? this.Original.AIOptimizePrompt
+                : AIService.DefaultOptimizePrompt
+        this.AISystemPromptDraft := this.Original.HasOwnProp("AISystemPrompt")
+            ? this.Original.AISystemPrompt : AIService.DefaultSystemPrompt
+        this.SetValidationMessage("", "Error")
+
+        if this.TabBuilt[1] {
+            selectedLanguage := 1
+            for idx, code in this.LanguageValues {
+                if code == this.Original.UiLanguage {
+                    selectedLanguage := idx
+                    break
+                }
+            }
+            this.LanguageDropDown.Value := selectedLanguage
+            if !IsObject(LocalizationService.InstalledUiFonts)
+                    || this.LoadedFontCacheRef
+                        != LocalizationService.InstalledUiFonts
+                this.RefreshFontDropDown()
+            selectedFont := 1
+            targetFontLower := StrLower(this.Original.UiFont)
+            for idx, fontVal in this.FontValues {
+                if StrLower(fontVal) == targetFontLower {
+                    selectedFont := idx
+                    break
+                }
+            }
+            this.FontDropDown.Value := selectedFont
+            selectedTheme := 1
+            for idx, themeVal in this.ThemeValues {
+                if themeVal == this.Original.Theme {
+                    selectedTheme := idx
+                    break
+                }
+            }
+            this.ThemeDropDown.Value := selectedTheme
+            selectedScale := 1
+            curScale := this.Original.HasOwnProp("UiScalePercent")
+                ? this.Original.UiScalePercent : 100
+            for idx, scaleVal in this.ScaleValues {
+                if scaleVal == curScale {
+                    selectedScale := idx
+                    break
+                }
+            }
+            this.ScaleDropDown.Value := selectedScale
+        }
+        if this.TabBuilt[2] {
+            this.RunAsAdministratorCheck.Value :=
+                this.Original.RunAsAdministrator ? 1 : 0
+            this.CheckUpdatesOnStartupCheck.Value :=
+                this.Original.CheckUpdatesOnStartup ? 1 : 0
+            this.ShowAtStartupCheck.Value :=
+                this.Original.ShowAtStartup ? 1 : 0
+            this.RefreshStartupTaskStatus()
+        }
+        if this.TabBuilt[3] {
+            this.AIAddressInput.Edit.Value := this.Original.AIAddress
+            this.AIKeyInput.Edit.Value := this.Original.AIKey
+            this.AIModelInput.Edit.Value := this.Original.AIModel
+            this.AITimeoutInput.Edit.Value := String(this.Original.AITimeoutS)
+            this.SetAIConnectionStatus("", "Muted")
+        }
+        if this.TabBuilt[4] {
+            this.InterceptionReminderCheck.Value :=
+                (this.Original.HasOwnProp("CheckInterceptionOnStartup")
+                    ? this.Original.CheckInterceptionOnStartup : true) ? 1 : 0
+            this.RefreshInterceptionStatus()
+        }
+        if this.TabBuilt[5] {
+            this.SelectedOsdPosition := this.Original.HasOwnProp("KeystrokeOsdPosition")
+                ? this.Original.KeystrokeOsdPosition : "bottom-left"
+            this.UpdateOsdGridAppearance()
+            curOffsetX := this.Original.HasOwnProp("KeystrokeOsdOffsetX")
+                ? this.Original.KeystrokeOsdOffsetX : 0
+            curOffsetY := this.Original.HasOwnProp("KeystrokeOsdOffsetY")
+                ? this.Original.KeystrokeOsdOffsetY : 0
+            this.OsdOffsetXStepper.SetValue(curOffsetX)
+            this.OsdOffsetYStepper.SetValue(curOffsetY)
+            curFontSize := this.Original.HasOwnProp("KeystrokeOsdFontSize")
+                ? this.Original.KeystrokeOsdFontSize : 12
+            this.OsdFontSizeInput.Edit.Value := String(curFontSize)
+            curTime := this.Original.HasOwnProp("KeystrokeOsdDisplayTimeMs")
+                ? this.Original.KeystrokeOsdDisplayTimeMs : 1000
+            this.OsdDisplayTimeInput.Edit.Value := (curTime == 1000) ? "1.0"
+                : String(Round(curTime / 1000, 1))
+            curBg := this.Original.HasOwnProp("KeystrokeOsdBgColor")
+                ? StrLower(this.Original.KeystrokeOsdBgColor) : "2e3032"
+            curText := this.Original.HasOwnProp("KeystrokeOsdTextColor")
+                ? StrLower(this.Original.KeystrokeOsdTextColor) : "b3aea8"
+            this.OsdUpdatingColors := true
+            try {
+                this.OsdBgColorInput.Edit.Value := curBg
+                this.OsdTextColorInput.Edit.Value := curText
+            } finally this.OsdUpdatingColors := false
+            this.OnOsdCustomColorChange()
+        }
+        if targetTab >= 1 && targetTab <= 5 && targetTab != this.ActiveTab
+            this.SwitchTab(targetTab)
+        return true
     }
 
     PrepareWindow(*) {
         this.ApplyNativeThemes()
         this.CenterOverOwner()
-        this.AlignAppearanceTabControls()
-        this.AlignAITabControls()
-        if this.TabBuilt[5]
+        if this.TabBuilt[1] {
+            this.AlignAppearanceTabControls()
+            this.TabAligned[1] := true
+        }
+        if this.TabBuilt[3] {
+            this.AlignAITabControls()
+            this.TabAligned[3] := true
+        }
+        if this.TabBuilt[5] {
             this.AlignKeystrokeOsdTabControls()
+            this.TabAligned[5] := true
+        }
         return true
     }
 
@@ -1609,17 +1802,17 @@ class SettingsWindow {
             return false
         ApplyDarkWindow(this.Gui.Hwnd)
         this.ApplyComboBoxThemes()
-        for controlName in ["EscapeCancelCheck", "EventAutoScrollCheck"] {
-            if this.HasOwnProp(controlName) && this.%controlName%
-                ApplyDarkControl(this.%controlName%.Hwnd)
-        }
-        for controlName in ["RunAsAdministratorCheck",
-                "CheckUpdatesOnStartupCheck", "ShowAtStartupCheck"] {
+        for controlName in ["EscapeCancelCheck", "EventAutoScrollCheck",
+                "RunAsAdministratorCheck", "CheckUpdatesOnStartupCheck",
+                "ShowAtStartupCheck", "InterceptionReminderCheck"] {
             if this.HasOwnProp(controlName) && this.%controlName%
                 ApplyDarkControl(this.%controlName%.Hwnd)
         }
         for inputName in ["EventCapacityInput", "AIAddressInput",
-                "AIKeyInput", "AIModelInput", "AITimeoutInput"] {
+                "AIKeyInput", "AIModelInput", "AITimeoutInput",
+                "OsdFontSizeInput", "OsdBgColorInput", "OsdTextColorInput",
+                "OsdDisplayTimeInput", "OsdOffsetXStepper",
+                "OsdOffsetYStepper"] {
             if this.HasOwnProp(inputName) && IsObject(this.%inputName%)
                 ApplyDarkControl(this.%inputName%.Edit.Hwnd)
         }
@@ -1656,6 +1849,7 @@ class SettingsWindow {
                 "EscapeCancelCheck",
                 "EventAutoScrollCheck", "CheckUpdatesOnStartupCheck",
                 "RunAsAdministratorCheck", "ShowAtStartupCheck",
+                "InterceptionReminderCheck",
                 "AIAddressLabel", "AIKeyLabel",
                 "AIModelLabel", "AITimeoutLabel", "AIPromptsLabel"]
             for controlName in textControls {
@@ -1664,6 +1858,7 @@ class SettingsWindow {
             }
             for control in this.SelectableTextControls {
                 control.Opt("Background" colors.Window " c" colors.Text)
+                control.SetFont("c" colors.Text, fontName)
                 ApplyDarkControl(control.Hwnd)
             }
             for spec in [
@@ -1700,21 +1895,27 @@ class SettingsWindow {
                     "ThemeDropDown", "ScaleDropDown",
                     "OsdColorPresetDropDown"] {
                 if this.HasOwnProp(dropDownName) && this.%dropDownName%
-                    this.%dropDownName%.Opt("Background" colors.Input
-                        " c" colors.Text)
+                    this.%dropDownName%.Opt("c" colors.Text)
             }
             for inputName in ["AIAddressInput", "AIKeyInput", "AIModelInput",
-                    "AITimeoutInput", "OsdOffsetUpInput", "OsdOffsetDownInput", "OsdOffsetLeftInput", "OsdOffsetRightInput", "OsdFontSizeInput", "OsdBgColorInput", "OsdTextColorInput", "OsdDisplayTimeInput"] {
+                    "AITimeoutInput", "OsdFontSizeInput", "OsdBgColorInput",
+                    "OsdTextColorInput", "OsdDisplayTimeInput"] {
                 if this.HasOwnProp(inputName) && IsObject(this.%inputName%) {
                     this.%inputName%.Background.Opt("Background" colors.Input)
                     this.%inputName%.Edit.Opt("Background" colors.Input
                         " c" colors.Text)
+                    this.%inputName%.Edit.SetFont("c" colors.Text, fontName)
                 }
+            }
+            for stepperName in ["OsdOffsetXStepper", "OsdOffsetYStepper"] {
+                if this.HasOwnProp(stepperName) && IsObject(this.%stepperName%)
+                    this.%stepperName%.ApplyAppearance(colors, fontName)
             }
 
             if this.TabBuilt[4] && IsObject(this.InterceptionStatus) {
                 this.InterceptionStatus.Opt("Background" colors.Window
                     " c" colors.Text)
+                this.InterceptionStatus.SetFont("c" colors.Text, fontName)
                 ApplyDarkControl(this.InterceptionStatus.Hwnd)
             }
 
@@ -1761,14 +1962,23 @@ class SettingsWindow {
             }
 
             UiScaleService.RefreshGuiFonts(this.Gui)
-            this.AlignAppearanceTabControls()
-            this.AlignAITabControls()
+            Loop this.TabAligned.Length
+                this.TabAligned[A_Index] := false
+            if this.TabBuilt[1] {
+                this.AlignAppearanceTabControls()
+                this.TabAligned[1] := true
+            }
+            if this.TabBuilt[3] {
+                this.AlignAITabControls()
+                this.TabAligned[3] := true
+            }
             if this.TabBuilt[5] {
                 gridBorderColor := UiThemeService.IsDark() ? "3E4756" : "CBD5E1"
                 if this.HasOwnProp("OsdGridContainer") && this.OsdGridContainer
                     this.Interactions.SetContainerAppearance(this.OsdGridContainer, colors.Window, gridBorderColor)
                 this.AlignKeystrokeOsdTabControls()
                 this.UpdateOsdGridAppearance()
+                this.TabAligned[5] := true
             }
             if this.TabBuilt[4]
                 this.RefreshInterceptionStatus()
@@ -1783,7 +1993,9 @@ class SettingsWindow {
                 "ThemeDropDown", "ScaleDropDown",
                 "OsdColorPresetDropDown"] {
             if this.HasOwnProp(dropDownName) && this.%dropDownName%
-                ApplyDarkComboBoxTheme(this.%dropDownName%.Hwnd)
+                ApplyDarkComboBoxTheme(this.%dropDownName%.Hwnd,
+                    dropDownName == "FontDropDown"
+                        ? SettingsWindow.FontDropDownRows : 0)
         }
     }
 
@@ -1799,7 +2011,12 @@ class SettingsWindow {
         }
         if notificationCode != Win32.CBN_DROPDOWN
             return
-        this.RefreshFontDropDown()
+        ; 仅当系统字体变更（WM_FONTCHANGE）或外部缓存失效时才重新枚举刷新，
+        ; 常规点击直接零延迟展开已预加载的字体列表。
+        if !IsObject(LocalizationService.InstalledUiFonts)
+                || this.LoadedFontCacheRef
+                    != LocalizationService.InstalledUiFonts
+            this.RefreshFontDropDown()
         this.RestoreFontDropDownTopIndex()
     }
 
@@ -1846,11 +2063,12 @@ class SettingsWindow {
                     refreshedSelection := refreshedValues.Length
             }
             UnregisterDarkComboBoxTheme(this.FontDropDown.Hwnd)
-            this.FontDropDown.Delete()
-            this.FontDropDown.Add(AddComboBoxDisplayPadding(fontLabels))
             this.FontValues := refreshedValues
-            this.FontDropDown.Value := refreshedSelection
-            ApplyDarkComboBoxTheme(this.FontDropDown.Hwnd)
+            this.LoadedFontCacheRef := LocalizationService.InstalledUiFonts
+            PopulateComboBoxItemsFast(this.FontDropDown,
+                AddComboBoxDisplayPadding(fontLabels), refreshedSelection)
+            ApplyDarkComboBoxTheme(this.FontDropDown.Hwnd,
+                SettingsWindow.FontDropDownRows)
             return true
         } finally this.FontRefreshInProgress := false
     }
@@ -1962,12 +2180,20 @@ class SettingsWindow {
             aiTimeout := this.ParseRangedInteger(this.AITimeoutInput.Edit.Value,
                 Tr("请求超时（秒）"), 1, AIService.MaximumTimeoutS)
         }
+        enableKeystrokeOsd := (IsObject(this.App)
+            && this.App.HasOwnProp("Settings")
+            && IsObject(this.App.Settings)
+            && this.App.Settings.HasOwnProp("EnableKeystrokeOsd"))
+                ? !!this.App.Settings.EnableKeystrokeOsd
+                : (this.Original.HasOwnProp("EnableKeystrokeOsd")
+                    ? !!this.Original.EnableKeystrokeOsd : false)
         return {
             UiLanguage: uiLanguage, UiFont: uiFont, Theme: theme,
             UiScalePercent: uiScalePercent,
             ShowAtStartup: showAtStartup,
             RunAsAdministrator: runAsAdministrator,
             CheckUpdatesOnStartup: checkUpdatesOnStartup,
+            EnableKeystrokeOsd: enableKeystrokeOsd,
             CheckInterceptionOnStartup: checkInterceptionOnStartup,
             EscapeCancelsRecording: this.Original.EscapeCancelsRecording,
             EventBufferCapacity: this.Original.EventBufferCapacity,
@@ -2348,6 +2574,27 @@ class SettingsWindow {
 
             UiScaleService.MoveControl(this.TrackBg, trackX, trackY, trackW, 2)
             this.UpdateTrack()
+        }
+
+        ApplyAppearance(colors, fontName) {
+            isDark := UiThemeService.IsDark()
+            borderColor := isDark ? "3A414E" : "CBD5E1"
+            trackBgColor := isDark ? "3A414E" : "CBD5E1"
+            trackFillColor := isDark ? "3B82F6" : "0F6CBD"
+            this.Background.Opt("Background" colors.Input)
+            this.SettingsWindow.Interactions.SetContainerAppearance(
+                this.Background, colors.Input, borderColor)
+            this.SettingsWindow.Interactions.SetButtonAppearance(
+                this.BtnMinus, colors.Input, colors.Text, true)
+            this.SettingsWindow.Interactions.SetButtonAppearance(
+                this.BtnPlus, colors.Input, colors.Text, true)
+            this.BtnMinus.SetFont("s10 bold", fontName)
+            this.BtnPlus.SetFont("s10 bold", fontName)
+            this.Edit.Opt("Background" colors.Input " c" colors.Text)
+            this.Edit.SetFont("c" colors.Text, fontName)
+            ApplyDarkControl(this.Edit.Hwnd)
+            this.TrackBg.Opt("Background" trackBgColor)
+            this.TrackFill.Opt("Background" trackFillColor)
         }
     }
 }

@@ -166,37 +166,41 @@ ReadApplicationSourceRevision(scriptPath := "") {
     sourcePaths := Sort(sourcePaths, "D`n")
     latestModified := 0
     fingerprint := 2166136261
+    sharedBuffer := Buffer(65536)
     for sourcePath in StrSplit(sourcePaths, "`n") {
         if sourcePath == ""
             continue
         try latestModified := Max(latestModified,
             Integer(FileGetTime(sourcePath, "M")))
         fingerprint := HashApplicationSourceFile(fingerprint, sourcePath,
-            sourceRoot)
+            sourceRoot, sharedBuffer)
     }
     return {Modified: latestModified, Size: fingerprint ? fingerprint : 1}
 }
 
-HashApplicationSourceFile(fingerprint, sourcePath, sourceRoot := "") {
+HashApplicationSourceFile(fingerprint, sourcePath, sourceRoot := "",
+        sourceBuffer := "") {
     relativePath := sourcePath
     if sourceRoot != "" && SubStr(sourcePath, 1, StrLen(sourceRoot) + 1)
             == sourceRoot "\"
         relativePath := SubStr(sourcePath, StrLen(sourceRoot) + 2)
     relativePath := StrLower(StrReplace(relativePath, "/", "\"))
-    Loop Parse relativePath
-        fingerprint := HashApplicationSourceByte(fingerprint, Ord(A_LoopField))
-    fingerprint := HashApplicationSourceByte(fingerprint, 0)
+    pathBytes := Buffer((StrLen(relativePath) + 1) * 2, 0)
+    StrPut(relativePath, pathBytes, "UTF-16")
+    fingerprint := DllCall("ntdll\RtlComputeCrc32", "UInt", fingerprint,
+        "Ptr", pathBytes.Ptr, "Int", pathBytes.Size, "UInt")
     sourceFile := ""
     try {
         sourceFile := FileOpen(sourcePath, "r")
         if !IsObject(sourceFile)
             throw Error("无法读取应用源码文件。")
-        sourceBuffer := Buffer(65536)
+        if !(sourceBuffer is Buffer)
+            sourceBuffer := Buffer(65536)
         while bytesRead := sourceFile.RawRead(sourceBuffer,
                 sourceBuffer.Size) {
-            Loop bytesRead
-                fingerprint := HashApplicationSourceByte(fingerprint,
-                    NumGet(sourceBuffer, A_Index - 1, "UChar"))
+            fingerprint := DllCall("ntdll\RtlComputeCrc32",
+                "UInt", fingerprint, "Ptr", sourceBuffer.Ptr,
+                "Int", bytesRead, "UInt")
         }
     } catch {
         ; 文件正被编辑器短暂替换时仍提供稳定的元数据退化指纹。
@@ -432,15 +436,24 @@ WaitForApplicationProcessExit(processId, timeoutMs := 15000) {
 
 class DirectContextService {
     Build() {
+        static titleBuffer := Buffer(2048, 0)
         hwnd := WinExist("A")
         process := ""
         processPath := ""
         title := ""
         windowClass := ""
         if hwnd {
-            try process := WinGetProcessName("ahk_id " hwnd)
             try processPath := WinGetProcessPath("ahk_id " hwnd)
-            try title := WinGetTitle("ahk_id " hwnd)
+            if processPath != ""
+                SplitPath(processPath, &process)
+            else
+                try process := WinGetProcessName("ahk_id " hwnd)
+            try {
+                copiedChars := DllCall("user32\InternalGetWindowText",
+                    "Ptr", hwnd, "Ptr", titleBuffer.Ptr, "Int", 1024, "Int")
+                if copiedChars > 0
+                    title := StrGet(titleBuffer, copiedChars, "UTF-16")
+            }
             try windowClass := WinGetClass("ahk_id " hwnd)
         }
         foregroundThreadId := hwnd ? DllCall(

@@ -1,11 +1,16 @@
 ReadApplicationVersion() {
+    static cachedVersion := ""
+    if cachedVersion != ""
+        return cachedVersion
     if A_IsCompiled {
         try {
             compiledVersion := FileGetVersion(A_ScriptFullPath)
             if RegExMatch(compiledVersion,
                     "^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\."
-                    . "(?:0|[1-9]\d*))(?:\.0)?$", &versionMatch)
-                return versionMatch[1]
+                    . "(?:0|[1-9]\d*))(?:\.0)?$", &versionMatch) {
+                cachedVersion := versionMatch[1]
+                return cachedVersion
+            }
         }
     }
     versionPath := GetApplicationRootFilePath("VERSION")
@@ -15,8 +20,10 @@ ReadApplicationVersion() {
         version := Trim(BoundedFileReader.ReadUtf8(versionPath, 128, 128,
             "版本文件"))
         if RegExMatch(version,
-                "^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
-            return version
+                "^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$") {
+            cachedVersion := version
+            return cachedVersion
+        }
     }
     return "unknown"
 }

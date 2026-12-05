@@ -16,6 +16,7 @@ class MappingCodeRepository {
         this.ScriptPath := CrossProcessWriteLock.NormalizePath(scriptPath)
         this.LastWriteResult := ""
         this.CachedSnapshot := ""
+        this.WaitPump := ""
     }
 
     Load() {
@@ -208,6 +209,8 @@ class MappingCodeRepository {
         mappings := []
         seenIds := Map()
         position := 1
+        currentLine := firstLineNumber
+        lineCountCursor := 1
         pattern := "ms)^; @mapping-begin\R(.*?)^; @mapping-end[^\r\n]*"
         while RegExMatch(regionBody, pattern, &blockMatch, position) {
             if blockMatch.Len(0) > MappingCodeRepository.MaximumBlockCharacters
@@ -225,8 +228,10 @@ class MappingCodeRepository {
             if !fields.Has("类型") || fields["类型"] == ""
                 throw Error("规则代码块缺少 @类型 元数据。")
             mode := RuleCompiler.ModeFromTypeName(fields["类型"])
-            startLine := firstLineNumber + this.CountLineBreaks(
-                SubStr(regionBody, 1, blockMatch.Pos(0) - 1))
+            currentLine += this.CountLineBreaksRange(regionBody,
+                lineCountCursor, blockMatch.Pos(0) - 1)
+            lineCountCursor := blockMatch.Pos(0)
+            startLine := currentLine
             if mode == "managed" {
                 spec := RuleCompiler.ParseManagedSpec(blockMatch[0])
                 editorText := RuleCompiler.BuildManagedBlock(spec,
@@ -312,9 +317,17 @@ class MappingCodeRepository {
     }
 
     CountLineBreaks(text) {
+        text := String(text)
+        return this.CountLineBreaksRange(text, 1, StrLen(text))
+    }
+
+    CountLineBreaksRange(text, startPosition, endPosition) {
+        if endPosition < startPosition
+            return 0
         count := 0
-        position := 1
-        while position := InStr(String(text), "`n", , position) {
+        position := startPosition
+        while (position := InStr(text, "`n", , position))
+                && position <= endPosition {
             count++
             position++
         }
@@ -715,9 +728,15 @@ class MappingCodeRepository {
                     throw Error("脚本已被其他程序修改，本次操作未覆盖外部更改。")
                 DllCall("kernel32\SetLastError", "UInt", 0)
                 if !DllCall("kernel32\ReplaceFileW", "WStr", this.ScriptPath,
-                    "WStr", temporaryPath, "Ptr", 0, "UInt", 0,
-                    "Ptr", 0, "Ptr", 0, "Int")
-                    throw Error("无法替换脚本文件（Win32 " A_LastError "）。")
+                        "WStr", temporaryPath, "Ptr", 0, "UInt", 0,
+                        "Ptr", 0, "Ptr", 0, "Int") {
+                    replaceError := A_LastError
+                    if (replaceError != 1 && replaceError != 50)
+                            || !DllCall("kernel32\MoveFileExW",
+                                "WStr", temporaryPath, "WStr", this.ScriptPath,
+                                "UInt", 0x9, "Int")
+                        throw Error("无法替换脚本文件（Win32 " replaceError "）。")
+                }
             } catch as writeError {
                 if IsObject(outputFile)
                     try outputFile.Close()
@@ -750,14 +769,11 @@ class MappingCodeRepository {
     ValidateScriptSyntax(temporaryPath) {
         diagnosticPath := temporaryPath ".syntax-output-"
             . Format("{:08X}", Random(0, 0xFFFFFFFF))
-        innerCommand := Chr(34) A_AhkPath Chr(34) " /ErrorStdOut "
-            . Chr(34) temporaryPath Chr(34) " --syntax-check > "
-            . Chr(34) diagnosticPath Chr(34) " 2>&1"
-        command := Chr(34) A_ComSpec Chr(34) " /D /S /C "
-            . Chr(34) innerCommand Chr(34)
-        shell := ComObject("WScript.Shell")
-        try exitCode := shell.Run(command, 0, true)
-        finally {
+        exitCode := 1
+        try {
+            exitCode := this.RunSyntaxCheckProcess(temporaryPath,
+                diagnosticPath)
+        } finally {
             diagnostic := this.ReadSyntaxDiagnostic(diagnosticPath)
             if FileExist(diagnosticPath)
                 try FileDelete(diagnosticPath)
@@ -768,6 +784,93 @@ class MappingCodeRepository {
             diagnostic := SubStr(diagnostic, 1, 3000) "..."
         throw Error("生成后的重映射脚本未通过语法检查，原文件未改动。"
             . (diagnostic == "" ? "" : "`n" diagnostic))
+    }
+
+    RunSyntaxCheckProcess(temporaryPath, diagnosticPath) {
+        sa := Buffer(A_PtrSize == 8 ? 24 : 12, 0)
+        NumPut("UInt", sa.Size, sa, 0)
+        NumPut("Int", 1, sa, A_PtrSize == 8 ? 16 : 8) ; bInheritHandle
+        outputHandle := DllCall("kernel32\CreateFileW", "WStr", diagnosticPath,
+            "UInt", 0x40000000, "UInt", 3, "Ptr", sa.Ptr,
+            "UInt", 2, "UInt", 0x80, "Ptr", 0, "Ptr")
+        if outputHandle == -1 || !outputHandle
+            throw OSError(A_LastError, "无法创建语法检查诊断文件。")
+        processHandle := 0
+        threadHandle := 0
+        try {
+            si := Buffer(A_PtrSize == 8 ? 104 : 68, 0)
+            NumPut("UInt", si.Size, si, 0)
+            NumPut("UInt", 0x00000101, si, A_PtrSize == 8 ? 60 : 44) ; STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW
+            NumPut("UShort", 0, si, A_PtrSize == 8 ? 64 : 48) ; SW_HIDE
+            NumPut("Ptr", 0, si, A_PtrSize == 8 ? 80 : 56) ; hStdInput
+            NumPut("Ptr", outputHandle, si, A_PtrSize == 8 ? 88 : 60) ; hStdOutput
+            NumPut("Ptr", outputHandle, si, A_PtrSize == 8 ? 96 : 64) ; hStdError
+            pi := Buffer(A_PtrSize == 8 ? 24 : 16, 0)
+            commandLine := this.QuoteProcessArgument(A_AhkPath)
+                . " /ErrorStdOut "
+                . this.QuoteProcessArgument(temporaryPath)
+                . " --syntax-check"
+            commandBuffer := Buffer((StrLen(commandLine) + 1) * 2, 0)
+            StrPut(commandLine, commandBuffer, "UTF-16")
+            created := DllCall("kernel32\CreateProcessW",
+                "WStr", A_AhkPath, "Ptr", commandBuffer.Ptr,
+                "Ptr", 0, "Ptr", 0, "Int", 1,
+                "UInt", 0x08000000, ; CREATE_NO_WINDOW
+                "Ptr", 0, "Ptr", 0,
+                "Ptr", si.Ptr, "Ptr", pi.Ptr, "Int")
+            if !created
+                throw OSError(A_LastError, "无法启动 AutoHotkey 语法检查进程。")
+            processHandle := NumGet(pi, 0, "Ptr")
+            threadHandle := NumGet(pi, A_PtrSize, "Ptr")
+            DllCall("kernel32\CloseHandle", "Ptr", outputHandle)
+            outputHandle := 0
+            waitResult := this.WaitHandleResponsive(processHandle, 15000)
+            if waitResult != 0 {
+                DllCall("kernel32\TerminateProcess", "Ptr", processHandle,
+                    "UInt", 1)
+                return 1
+            }
+            exitCode := 1
+            if !DllCall("kernel32\GetExitCodeProcess", "Ptr", processHandle,
+                    "UIntP", &exitCode, "Int")
+                return 1
+            return exitCode
+        } finally {
+            if threadHandle
+                DllCall("kernel32\CloseHandle", "Ptr", threadHandle)
+            if processHandle
+                DllCall("kernel32\CloseHandle", "Ptr", processHandle)
+            if outputHandle && outputHandle != -1
+                DllCall("kernel32\CloseHandle", "Ptr", outputHandle)
+        }
+    }
+
+    QuoteProcessArgument(argument) {
+        argument := String(argument)
+        if argument != "" && !RegExMatch(argument, '[\s"]')
+            return argument
+        escaped := ""
+        slashCount := 0
+        Loop Parse argument {
+            if A_LoopField == "\" {
+                slashCount++
+                continue
+            }
+            if A_LoopField == '"' {
+                Loop slashCount * 2 + 1
+                    escaped .= "\"
+                escaped .= '"'
+                slashCount := 0
+                continue
+            }
+            Loop slashCount
+                escaped .= "\"
+            slashCount := 0
+            escaped .= A_LoopField
+        }
+        Loop slashCount * 2
+            escaped .= "\"
+        return '"' escaped '"'
     }
 
     ReadSyntaxDiagnostic(diagnosticPath) {
@@ -784,5 +887,51 @@ class MappingCodeRepository {
     }
 
     BeforeReplace(expectedText, updatedText) {
+    }
+
+    PumpDuringWait() {
+        if this.HasOwnProp("WaitPump") && IsObject(this.WaitPump) {
+            try return !!this.WaitPump.Call()
+        }
+        return false
+    }
+
+    WaitHandleResponsive(handle, timeoutMs) {
+        if !handle
+            return 0xFFFFFFFF
+        budgetMs := Max(0, Integer(timeoutMs))
+        if budgetMs == 0
+            return DllCall("kernel32\WaitForSingleObject", "Ptr", handle,
+                "UInt", 0, "UInt")
+        handleBuf := Buffer(A_PtrSize, 0)
+        NumPut("Ptr", handle, handleBuf, 0)
+        msgBuf := Buffer(A_PtrSize == 8 ? 48 : 28, 0)
+        activeInputPump := this.PumpDuringWait()
+        sliceInterval := activeInputPump ? 5 : 50
+        started := DllCall("kernel32\GetTickCount64", "UInt64")
+        loop {
+            elapsed := DllCall("kernel32\GetTickCount64", "UInt64") - started
+            if elapsed >= budgetMs
+                return DllCall("kernel32\WaitForSingleObject", "Ptr", handle,
+                    "UInt", 0, "UInt")
+            remaining := budgetMs - elapsed
+            sliceMs := remaining < sliceInterval ? remaining : sliceInterval
+            waitResult := DllCall("user32\MsgWaitForMultipleObjectsEx",
+                "UInt", 1, "Ptr", handleBuf.Ptr, "UInt", sliceMs,
+                "UInt", 0x0040, "UInt", 0x0004, "UInt")
+            if waitResult == 0
+                return 0
+            if waitResult == 1 {
+                DllCall("user32\PeekMessageW", "Ptr", msgBuf.Ptr, "Ptr", 0,
+                    "UInt", 0, "UInt", 0, "UInt", 0x00400000, "Int")
+                activeInputPump := this.PumpDuringWait() || activeInputPump
+                sliceInterval := activeInputPump ? 5 : 50
+                continue
+            }
+            if waitResult != 0x00000102
+                return waitResult
+            activeInputPump := this.PumpDuringWait()
+            sliceInterval := activeInputPump ? 5 : 50
+        }
     }
 }

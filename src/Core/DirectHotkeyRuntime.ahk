@@ -430,7 +430,7 @@ class DirectHotkeyRuntime {
     ArmPhysicallyHeldSources() {
         armed := 0
         for releaseKey, releaseGroup in this.ReleaseGroups {
-            model := this.ParseHotkeyMatchModel(releaseGroup.Hotkey)
+            model := this.GetGroupMatchModel(releaseGroup)
             if !this.IsPhysicalSourceDown(model.Primary)
                 continue
             if !releaseGroup.SuppressUntilRelease
@@ -642,7 +642,7 @@ class DirectHotkeyRuntime {
         for sourceKey, sourceGroup in releaseGroup.SourceGroups {
             if this.HasWildcard(sourceGroup.Hotkey)
                 return false
-            model := this.ParseHotkeyMatchModel(sourceGroup.Hotkey)
+            model := this.GetGroupMatchModel(sourceGroup)
             if this.GetPrimaryModifierFamily(model.Primary) != ""
                 return false
         }
@@ -658,7 +658,7 @@ class DirectHotkeyRuntime {
             return false
         modifierState := this.GetPhysicalModifierState()
         for sourceKey, sourceGroup in releaseGroup.SourceGroups {
-            model := this.ParseHotkeyMatchModel(sourceGroup.Hotkey)
+            model := this.GetGroupMatchModel(sourceGroup)
             if this.MatchesModifierState(model, modifierState)
                 return false
         }
@@ -1510,7 +1510,7 @@ class DirectHotkeyRuntime {
     }
 
     IsPhysicalModifierHeld(physicalKey) {
-        modifierBits := Map("LCtrl", 0x01, "RCtrl", 0x02,
+        static modifierBits := Map("LCtrl", 0x01, "RCtrl", 0x02,
             "LShift", 0x04, "RShift", 0x08, "LAlt", 0x10,
             "RAlt", 0x20, "LWin", 0x40, "RWin", 0x80)
         if modifierBits.Has(physicalKey) {
@@ -1607,12 +1607,12 @@ class DirectHotkeyRuntime {
     }
 
     IsSourcePrimaryModifier(primaryName, physicalModifier) {
+        static families := Map("ctrl", "ctrl", "shift", "shift", "alt", "alt",
+            "win", "win")
         primaryName := StrLower(String(primaryName))
         physicalModifier := StrLower(String(physicalModifier))
         if primaryName == physicalModifier
             return true
-        families := Map("ctrl", "ctrl", "shift", "shift", "alt", "alt",
-            "win", "win")
         for family, label in families {
             if primaryName == family
                     && InStr(physicalModifier, label)
@@ -1676,6 +1676,18 @@ class DirectHotkeyRuntime {
         if SubStr(signature, 1, 1) == "~"
             return "~" LTrim(SubStr(signature, 2), "*")
         return LTrim(signature, "*")
+    }
+
+    GetGroupMatchModel(group) {
+        if group.HasOwnProp("MatchModel")
+                && IsObject(group.MatchModel)
+                && group.HasOwnProp("MatchModelHotkey")
+                && group.MatchModelHotkey == group.Hotkey
+            return group.MatchModel
+        model := this.ParseHotkeyMatchModel(group.Hotkey)
+        group.MatchModel := model
+        group.MatchModelHotkey := group.Hotkey
+        return model
     }
 
     ParseHotkeyMatchModel(hotkeyName) {
@@ -1792,7 +1804,7 @@ class DirectHotkeyRuntime {
     }
 
     GetPhysicalModifierState() {
-        modifierBits := Map("LCtrl", 0x01, "RCtrl", 0x02,
+        static modifierBits := Map("LCtrl", 0x01, "RCtrl", 0x02,
             "LShift", 0x04, "RShift", 0x08, "LAlt", 0x10,
             "RAlt", 0x20, "LWin", 0x40, "RWin", 0x80)
         state := 0
@@ -1840,10 +1852,10 @@ class DirectHotkeyRuntime {
     }
 
     MatchesModifierState(model, state) {
-        modifierBits := Map("<^", 0x01, ">^", 0x02,
+        static modifierBits := Map("<^", 0x01, ">^", 0x02,
             "<+", 0x04, ">+", 0x08, "<!", 0x10, ">!", 0x20,
             "<#", 0x40, ">#", 0x80)
-        familyBits := Map("^", 0x03, "+", 0x0C, "!", 0x30,
+        static familyBits := Map("^", 0x03, "+", 0x0C, "!", 0x30,
             "#", 0xC0)
         requiredFamilies := Map()
         for prefix in model.Required {

@@ -112,7 +112,8 @@ class KeyIdentity {
             usage := device.Has("usage") && device["usage"]
                 ? device["usage"] : usage
         }
-        kind := RegExMatch(String(name), "i)^Wheel") ? "wheel" : "mouse"
+        kind := SubStr(StrLower(String(name)), 1, 5) == "wheel"
+            ? "wheel" : "mouse"
         return this.Create(kind, name, 0, 0, false, deviceId,
             deviceHandle, usagePage, usage)
     }
@@ -148,18 +149,18 @@ class KeyIdentity {
 class InputEvent {
     static Create(identity, phase, repeat := false, injected := false,
             origin := "unknown", tick := "", metadata := "") {
+        static allowed := Map("down", true, "up", true, "wheel", true,
+            "move", true, "arrival", true, "removal", true)
+        static cachedFrequency := 0
         phase := StrLower(Trim(String(phase)))
-        allowed := Map("down", true, "up", true, "wheel", true,
-            "move", true,
-            "arrival", true, "removal", true)
         if !allowed.Has(phase)
             throw ValueError("输入事件阶段无效：" phase)
         if tick == ""
             tick := A_TickCount
         qpc := 0
-        frequency := 0
         try DllCall("QueryPerformanceCounter", "Int64*", &qpc)
-        try DllCall("QueryPerformanceFrequency", "Int64*", &frequency)
+        if !cachedFrequency
+            try DllCall("QueryPerformanceFrequency", "Int64*", &cachedFrequency)
         result := Map(
             "identity", RuleSpec.Clone(identity),
             "phase", phase,
@@ -168,7 +169,7 @@ class InputEvent {
             "origin", String(origin),
             "tick", Integer(tick),
             "qpc", qpc,
-            "qpc_frequency", frequency)
+            "qpc_frequency", cachedFrequency)
         if metadata != "" {
             if Type(metadata) != "Map"
                 throw TypeError("输入事件元数据必须是对象。")

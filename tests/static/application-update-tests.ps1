@@ -210,6 +210,25 @@ try {
     Assert-UpdateTest ([System.IO.File]::ReadAllText($otherTracked) -ceq
             'locally modified') `
         'Rejecting another tracked edit destroyed that local modification.'
+
+    [System.IO.File]::WriteAllText($otherTracked, 'base',
+        [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($gitEntry, $mappedEntry,
+        [System.Text.UTF8Encoding]::new($false))
+    $defaultBackupTx = Prepare-GitSourceTransaction -Root $gitRoot `
+        -PreviousCommit $previousCommit -EntryRelativePath 'entry.ahk' `
+        -EditablePath $gitEntry
+    try {
+        $helperRootPrefix = ([System.IO.Path]::GetFullPath(
+            (Split-Path -Parent $helperPath))).TrimEnd('\') + '\'
+        Assert-UpdateTest (-not ([System.IO.Path]::GetFullPath(
+                $defaultBackupTx.SourceBackupPath)).StartsWith(
+                $helperRootPrefix,
+                [System.StringComparison]::OrdinalIgnoreCase)) `
+            'Default Git transaction backup lived inside the helper directory.'
+    } finally {
+        Restore-GitSourcePreparation $defaultBackupTx
+    }
 } finally {
     if (Test-Path -LiteralPath $testRoot) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

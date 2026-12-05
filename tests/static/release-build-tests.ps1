@@ -49,20 +49,26 @@ if ($builtInRuleEndCount -ne $builtInRuleCount -or
         "begin=$builtInRuleCount, end=$builtInRuleEndCount, " +
         "managed=$builtInManagedRuleCount, script=$builtInScriptRuleCount.")
 }
-$customKeyboardWindowsKeyRule = [regex]::Match($entry,
+$interceptionMappingRules = [regex]::Matches($entry,
     '(?ms)^; @mapping-begin\r?\n(?:(?!^; @mapping-end\r?$).)*' +
     '"backend": "interception"' +
     '(?:(?!^; @mapping-end\r?$).)*^; @mapping-end\r?$')
 $requiredInterceptionRuleParts = @(
     '"block": true',
     '"backend": "interception"',
-    '"number": 3',
     '"type": "keyboard"',
     '"name": "Win"')
-$interceptionRuleComplete = $customKeyboardWindowsKeyRule.Success
-foreach ($part in $requiredInterceptionRuleParts) {
-    $interceptionRuleComplete = $interceptionRuleComplete -and
-        $customKeyboardWindowsKeyRule.Value.Contains($part)
+$interceptionRuleComplete = $false
+foreach ($ruleMatch in $interceptionMappingRules) {
+    $candidateComplete = $ruleMatch.Value -match '"number":\s*(?:[1-9]|10)\b'
+    foreach ($part in $requiredInterceptionRuleParts) {
+        $candidateComplete = $candidateComplete -and
+            $ruleMatch.Value.Contains($part)
+    }
+    if ($candidateComplete) {
+        $interceptionRuleComplete = $true
+        break
+    }
 }
 if (-not $interceptionRuleComplete) {
     throw 'The built-in external-keyboard Windows-key block rule is incomplete.'

@@ -6,17 +6,23 @@ class SupportInfoWindow {
     static FeedbackUrl :=
         "https://github.com/realSilasYang/key-mouse-remapper-assistant/issues/new/choose"
 
-    __New(ownerWindow) {
+    __New(ownerWindow, standby := false) {
         this.OwnerWindow := ownerWindow
         this.App := ownerWindow.App
+        this.Standby := !!standby
         this.Gui := ""
         this.OwnerLease := ""
         this.IconHandles := []
         this.Interactions := ""
         this.Disposed := false
-        try this.Build()
-        catch as buildError {
-            try this.Dispose()
+        try {
+            this.Build()
+            if this.Standby
+                PrepareStandbyWindow(this.Gui,
+                    "w" this.WindowWidth " h160",
+                    ObjBindMethod(this, "ApplyNativeThemes"))
+        } catch as buildError {
+            try this.Dispose(false)
             throw buildError
         }
     }
@@ -31,10 +37,12 @@ class SupportInfoWindow {
         this.Gui := Gui("+Owner" this.OwnerWindow.Gui.Hwnd
             " +OwnDialogs -MinimizeBox -MaximizeBox", Tr("帮助"))
         this.IconHandles := ApplyApplicationWindowIcon(this.Gui.Hwnd)
-        this.OwnerLease := WindowHierarchy.Acquire(this.OwnerWindow.Gui,
-            this.Gui.Hwnd)
-        if !this.OwnerLease
-            throw Error("无法建立帮助窗口层级。")
+        if !this.Standby {
+            this.OwnerLease := WindowHierarchy.Acquire(this.OwnerWindow.Gui,
+                this.Gui.Hwnd)
+            if !this.OwnerLease
+                throw Error("无法建立帮助窗口层级。")
+        }
         this.Gui.BackColor := colors.Window
         this.Gui.MarginX := 0
         this.Gui.MarginY := 0
@@ -86,6 +94,16 @@ class SupportInfoWindow {
     Show() {
         if this.Disposed
             return false
+        if this.Standby {
+            if !this.OwnerLease {
+                this.OwnerLease := WindowHierarchy.Acquire(
+                    this.OwnerWindow.Gui, this.Gui.Hwnd)
+                if !this.OwnerLease
+                    throw Error("无法建立帮助窗口层级。")
+            }
+            this.Standby := false
+            return RevealStandbyWindow(this.Gui, this.OwnerWindow.Gui)
+        }
         return ShowPreparedWindow(this.Gui,
             "w" this.WindowWidth " h160",
             ObjBindMethod(this, "ApplyNativeThemes"))

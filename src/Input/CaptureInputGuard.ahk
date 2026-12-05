@@ -29,6 +29,7 @@ class CaptureInputGuard {
         this.LastMouseX := 0
         this.LastMouseY := 0
         this.LastMousePointTick := 0
+        this.WaitPump := ""
     }
 
     Start() {
@@ -248,6 +249,7 @@ class CaptureInputGuardProcess {
         this.Active := false
         this.ProcessId := 0
         this.ProcessHandle := 0
+        this.JobHandle := 0
         this.ReadyHandle := 0
         this.StopHandle := 0
         this.KeyboardMessageCallback := ""
@@ -257,6 +259,7 @@ class CaptureInputGuardProcess {
         this.LastMouseX := 0
         this.LastMouseY := 0
         this.LastMousePointTick := 0
+        this.WaitPump := ""
     }
 
     Start() {
@@ -282,13 +285,16 @@ class CaptureInputGuardProcess {
             Run(command, , "Hide", &processId)
             this.ProcessId := processId
             this.ProcessHandle := DllCall("kernel32\OpenProcess", "UInt",
-                0x00101001, "Int", false, "UInt", processId, "Ptr")
+                0x00101101, "Int", false, "UInt", processId, "Ptr")
+            if !this.ProcessHandle
+                this.ProcessHandle := DllCall("kernel32\OpenProcess", "UInt",
+                    0x00101001, "Int", false, "UInt", processId, "Ptr")
             if !this.ProcessHandle
                 throw OSError(A_LastError,
                     "无法取得录制输入守卫进程句柄。")
-            waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                this.ReadyHandle, "UInt",
-                CaptureInputGuardProcess.ReadyTimeoutMs, "UInt")
+            this.AttachKillOnCloseJob(this.ProcessHandle)
+            waitResult := this.WaitHandleResponsive(this.ReadyHandle,
+                CaptureInputGuardProcess.ReadyTimeoutMs)
             if waitResult != 0 {
                 exited := DllCall("kernel32\WaitForSingleObject", "Ptr",
                     this.ProcessHandle, "UInt", 0, "UInt") == 0
@@ -320,10 +326,32 @@ class CaptureInputGuardProcess {
     Shutdown() => this.Stop()
 
     HasResources() {
-        return this.ProcessId || this.ProcessHandle
+        return this.ProcessId || this.ProcessHandle || this.JobHandle
             || this.ReadyHandle || this.StopHandle
             || this.KeyboardMessageRegistered
             || this.MouseMessageRegistered
+    }
+
+    AttachKillOnCloseJob(processHandle) {
+        if !processHandle || this.JobHandle
+            return false
+        jobHandle := DllCall("kernel32\CreateJobObjectW", "Ptr", 0,
+            "Ptr", 0, "Ptr")
+        if !jobHandle
+            return false
+        limitInfo := Buffer(A_PtrSize == 8 ? 144 : 112, 0)
+        NumPut("UInt", 0x00002000, limitInfo, 16) ; JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        configured := DllCall("kernel32\SetInformationJobObject", "Ptr",
+            jobHandle, "Int", 9, "Ptr", limitInfo.Ptr,
+            "UInt", limitInfo.Size, "Int")
+        assigned := configured && DllCall("kernel32\AssignProcessToJobObject",
+            "Ptr", jobHandle, "Ptr", processHandle, "Int")
+        if !assigned {
+            DllCall("kernel32\CloseHandle", "Ptr", jobHandle)
+            return false
+        }
+        this.JobHandle := jobHandle
+        return true
     }
 
     GetLastMousePoint(maxAgeMs := 500) {
@@ -348,9 +376,8 @@ class CaptureInputGuardProcess {
                     errors.Push(signalError.Message)
             stopped := false
             if this.ProcessHandle {
-                waitResult := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                    this.ProcessHandle, "UInt",
-                    CaptureInputGuardProcess.StopTimeoutMs, "UInt")
+                waitResult := this.WaitHandleResponsive(this.ProcessHandle,
+                    CaptureInputGuardProcess.StopTimeoutMs)
                 stopped := waitResult == 0
                 if !stopped && waitResult != 0x00000102
                     errors.Push("等待录制输入守卫退出失败。")
@@ -363,8 +390,8 @@ class CaptureInputGuardProcess {
                     errors.Push("强制停止录制输入守卫失败："
                         closeError.Message)
                 if this.ProcessHandle
-                    stopped := DllCall("kernel32\WaitForSingleObject", "Ptr",
-                        this.ProcessHandle, "UInt", 1000, "UInt") == 0
+                    stopped := this.WaitHandleResponsive(this.ProcessHandle,
+                        1000) == 0
                 else
                     stopped := !ProcessExist(this.ProcessId)
             }
@@ -374,12 +401,59 @@ class CaptureInputGuardProcess {
                 errors.Push("录制输入守卫进程仍在运行。")
         }
         if !this.ProcessId {
+            this.CloseHandle("JobHandle", errors)
             this.CloseHandle("ProcessHandle", errors)
             this.CloseHandle("ReadyHandle", errors)
             this.CloseHandle("StopHandle", errors)
             this.UnregisterEventMessages(errors)
         }
         return errors
+    }
+
+    PumpDuringWait() {
+        if this.HasOwnProp("WaitPump") && IsObject(this.WaitPump) {
+            try return !!this.WaitPump.Call()
+        }
+        return false
+    }
+
+    WaitHandleResponsive(handle, timeoutMs) {
+        if !handle
+            return 0xFFFFFFFF
+        budgetMs := Max(0, Integer(timeoutMs))
+        if budgetMs == 0
+            return DllCall("kernel32\WaitForSingleObject", "Ptr", handle,
+                "UInt", 0, "UInt")
+        handleBuf := Buffer(A_PtrSize, 0)
+        NumPut("Ptr", handle, handleBuf, 0)
+        msgBuf := Buffer(A_PtrSize == 8 ? 48 : 28, 0)
+        activeInputPump := this.PumpDuringWait()
+        sliceInterval := activeInputPump ? 5 : 50
+        started := DllCall("kernel32\GetTickCount64", "UInt64")
+        loop {
+            elapsed := DllCall("kernel32\GetTickCount64", "UInt64") - started
+            if elapsed >= budgetMs
+                return DllCall("kernel32\WaitForSingleObject", "Ptr", handle,
+                    "UInt", 0, "UInt")
+            remaining := budgetMs - elapsed
+            sliceMs := remaining < sliceInterval ? remaining : sliceInterval
+            waitResult := DllCall("user32\MsgWaitForMultipleObjectsEx",
+                "UInt", 1, "Ptr", handleBuf.Ptr, "UInt", sliceMs,
+                "UInt", 0x0040, "UInt", 0x0004, "UInt")
+            if waitResult == 0
+                return 0
+            if waitResult == 1 {
+                DllCall("user32\PeekMessageW", "Ptr", msgBuf.Ptr, "Ptr", 0,
+                    "UInt", 0, "UInt", 0, "UInt", 0x00400000, "Int")
+                activeInputPump := this.PumpDuringWait() || activeInputPump
+                sliceInterval := activeInputPump ? 5 : 50
+                continue
+            }
+            if waitResult != 0x00000102
+                return waitResult
+            activeInputPump := this.PumpDuringWait()
+            sliceInterval := activeInputPump ? 5 : 50
+        }
     }
 
     RegisterEventMessages() {
@@ -598,6 +672,9 @@ class CaptureInputGuardWorker {
                 if waitResult != 0x00000102
                     throw OSError(A_LastError,
                         "无法读取录制输入守卫停止信号。")
+                if targetWindow && !DllCall("user32\IsWindow", "Ptr",
+                        targetWindow, "Int")
+                    break
                 ; Sleep pumps the worker's message queue so low-level hook
                 ; callbacks remain responsive regardless of GUI/runtime work.
                 Sleep(5)

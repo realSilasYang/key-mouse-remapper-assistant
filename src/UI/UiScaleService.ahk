@@ -141,15 +141,19 @@ class UiScaleService {
             isNewControl := !state.Controls.Has(controlHwnd)
             if isNewControl
                 state.Controls[controlHwnd] := {ScaledFont: 0,
-                    BaseFont: "", GeometryScaled: false}
+                    BaseFont: "", AppliedFactor: 1, GeometryScaled: false}
             record := state.Controls[controlHwnd]
             if scaleGeometry && !record.GeometryScaled {
                 record.GeometryScaled := true
                 if this.Factor != 1 {
                     try {
                         control.GetPos(&x, &y, &width, &height)
-                        control.Move(this.Scale(x), this.Scale(y),
-                            this.Scale(width), this.Scale(height))
+                        if control.Type == "DDL"
+                            control.Move(this.Scale(x), this.Scale(y),
+                                this.Scale(width))
+                        else
+                            control.Move(this.Scale(x), this.Scale(y),
+                                this.Scale(width), this.Scale(height))
                     }
                 }
             }
@@ -200,9 +204,15 @@ class UiScaleService {
             targetY := IsSet(y) ? (prepared ? this.Scale(y) : y) : currentY
             targetWidth := IsSet(width)
                 ? (prepared ? this.Scale(width) : width) : currentWidth
-            targetHeight := IsSet(height)
-                ? (prepared ? this.Scale(height) : height) : currentHeight
-            control.Move(targetX, targetY, targetWidth, targetHeight)
+            if control.Type == "DDL" && !IsSet(height) {
+                control.Move(targetX, targetY, targetWidth)
+                if IsSet(SyncComboBoxOwnerDrawHeights)
+                    SyncComboBoxOwnerDrawHeights(control.Hwnd)
+            } else {
+                targetHeight := IsSet(height)
+                    ? (prepared ? this.Scale(height) : height) : currentHeight
+                control.Move(targetX, targetY, targetWidth, targetHeight)
+            }
             return true
         } catch {
             return false
@@ -214,6 +224,7 @@ class UiScaleService {
         if !currentFont
             return false
         if record.ScaledFont && currentFont == record.ScaledFont
+                && record.AppliedFactor == this.Factor
             return true
         if !record.ScaledFont || currentFont != record.ScaledFont {
             baseFont := Buffer(92, 0) ; LOGFONTW
@@ -221,16 +232,24 @@ class UiScaleService {
                     baseFont.Size, "Ptr", baseFont.Ptr, "Int") <= 0
                 return false
             record.BaseFont := baseFont
+            if record.ScaledFont {
+                DllCall("gdi32\DeleteObject", "Ptr", record.ScaledFont, "Int")
+                record.ScaledFont := 0
+                record.AppliedFactor := 1
+            }
         }
-        if this.Factor == 1
+        if this.Factor == 1 && !record.ScaledFont {
+            if IsSet(SyncComboBoxOwnerDrawHeights)
+                SyncComboBoxOwnerDrawHeights(hwnd)
             return true
+        }
         if !IsObject(record.BaseFont)
             return false
         scaledFontSpec := Buffer(record.BaseFont.Size, 0)
         DllCall("kernel32\RtlMoveMemory", "Ptr", scaledFontSpec.Ptr,
             "Ptr", record.BaseFont.Ptr, "UPtr", record.BaseFont.Size)
         baseHeight := NumGet(scaledFontSpec, 0, "Int")
-        if baseHeight
+        if baseHeight && this.Factor != 1
             NumPut("Int", Round(baseHeight * this.Factor), scaledFontSpec, 0)
         scaledFont := DllCall("gdi32\CreateFontIndirectW", "Ptr",
             scaledFontSpec.Ptr, "Ptr")
@@ -238,7 +257,10 @@ class UiScaleService {
             return false
         previousScaledFont := record.ScaledFont
         SendMessage(0x0030, scaledFont, 1, , hwnd) ; WM_SETFONT
+        if IsSet(SyncComboBoxOwnerDrawHeights)
+            SyncComboBoxOwnerDrawHeights(hwnd)
         record.ScaledFont := scaledFont
+        record.AppliedFactor := this.Factor
         if previousScaledFont && previousScaledFont != scaledFont
             DllCall("gdi32\DeleteObject", "Ptr", previousScaledFont, "Int")
         return true

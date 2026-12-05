@@ -7,6 +7,38 @@ categories based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 🚧 [Unreleased]
 
+## 🎉 Version [1.2.4] - 2026-12-06
+
+### 📦 Release Assets
+
+- **`fonts.zip` (optional font package):** Provides Noto fallback UI fonts for installation into Windows; it is not required to run the application.
+- **`key-mouse-remapper-assistant-1.2.4-source.zip` (complete source package):** Includes runnable AHK source, application modules, assets other than fonts, all thirteen README languages, bilingual changelogs, tests, and build tools; intended for review, development, or source execution and requires AutoHotkey v2 x64.
+- **`key-mouse-remapper-assistant-1.2.4-windows-x64.zip` (complete portable package, recommended):** Includes the compiled EXE, editable mapping source, all thirteen README languages, bilingual changelogs, licenses, application modules, UI assets other than fonts, a fixed AutoHotkey v2.0.26 x64 runtime, and matching source archive; requires no AutoHotkey installation and is intended for long-term use after full extraction.
+
+---
+
+### ✨ Added
+
+- **Lightweight rolling diagnostic log:** Added persistent diagnostic logging in the application data directory (`diagnostics.jsonl`, rotating automatically at 256 KB) that records startup/shutdown, power suspend/resume, session lock/unlock, watchdog sleep-gap recovery, and error or warning events without adding disk overhead to normal input hot paths.
+
+---
+
+### 🚀 Improvements
+
+- **Cold-start resource preloading and instant auxiliary windows:** Preload window icons, frequently used Lucide SVG icons, shared GDI+ resources, the RichEdit editor control, installed font dropdown labels, and scheduled-task/driver status during startup, and keep prebuilt standby instances for Settings, Support Info, Help, and About (replenished automatically after closing) to eliminate visible lag when opening secondary windows or switching tabs.
+- **Runtime and UI efficiency:** Disabled unnecessary high-frequency mouse-move Raw Input packets outside active observation windows and reused packet buffers, SVG path normalization caches, hash-digest algorithm providers, theme palette objects, and hotkey match models to reduce allocations and CPU usage.
+
+---
+
+### 🐛 Fixed
+
+- **Modern Standby (S0) resume recovery and main-thread anti-freeze wait:** Registered desktop suspend/resume notifications and added a system-time gap watchdog so waking from Modern Standby without session unlock automatically refreshes Interception device filters, clears stuck states, and rebuilds low-level input and Keystroke OSD hooks; replaced blocking process waits during syntax checking, script worker management, and capture-guard lifecycle with non-reentrant waits that pump hook messages and Interception polling so filtered keyboards and mouse hooks stay responsive.
+- **Shift IME toggle with active CapsLock:** Improved the first built-in script (`LShift/RShift: Chinese/English IME toggle`) so tapping either Shift key while CapsLock is active turns off CapsLock first and then switches cleanly to Chinese or English IME mode without key-repeat or held-modifier misdetection.
+- **Dark-mode dropdown highlight contrast and non-expanding font picker:** Fixed poor text readability on selected and hovered items in dark-mode owner-drawn dropdown lists; fixed zeroed dropdown list heights that prevented the UI font selector in Settings from expanding and refreshed font caches automatically when system fonts change.
+- **Capture drain, updater backup directory, and edge robustness:** Improved Interception key-release tracking during post-capture input drain, moved default Git source-update backups out of the helper directory into the system temp folder, and tightened input/runtime error handling.
+
+---
+
 ## 🎉 Version [1.2.3] - 2026-11-20
 
 ### 📦 Release Assets
@@ -300,7 +332,8 @@ categories based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Product and data location:** Standardized product identifiers and `%APPDATA%\KeyMouseRemapperAssistant`.
 - **Release compatibility:** Locked AutoHotkey and build tools and aligned UTF-8 behavior across Windows PowerShell 5.1 and PowerShell 7.
 
-[Unreleased]: https://github.com/realSilasYang/key-mouse-remapper-assistant/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/realSilasYang/key-mouse-remapper-assistant/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/realSilasYang/key-mouse-remapper-assistant/releases/tag/v1.2.4
 [1.2.3]: https://github.com/realSilasYang/key-mouse-remapper-assistant/releases/tag/v1.2.3
 [1.2.2]: https://github.com/realSilasYang/key-mouse-remapper-assistant/releases/tag/v1.2.2
 [1.2.1]: https://github.com/realSilasYang/key-mouse-remapper-assistant/releases/tag/v1.2.1

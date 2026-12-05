@@ -7,9 +7,10 @@ class HelpWindow {
     static ExpandedWidth := 760
     static TextCache := Map()
 
-    __New(ownerWindow) {
+    __New(ownerWindow, standby := false) {
         this.OwnerWindow := ownerWindow
         this.App := ownerWindow.App
+        this.Standby := !!standby
         this.Gui := ""
         this.OwnerLease := ""
         this.IconHandles := []
@@ -17,9 +18,13 @@ class HelpWindow {
         this.TextEdit := ""
         this.HideCaretTimer := ObjBindMethod(this, "HideCaretNow")
         this.Disposed := false
-        try this.Build()
-        catch as buildError {
-            try this.Dispose()
+        try {
+            this.Build()
+            if this.Standby
+                PrepareStandbyWindow(this.Gui, "AutoSize",
+                    ObjBindMethod(this, "ApplyNativeThemes"))
+        } catch as buildError {
+            try this.Dispose(false)
             throw buildError
         }
     }
@@ -31,10 +36,12 @@ class HelpWindow {
         this.Gui := Gui("+Owner" this.OwnerWindow.Gui.Hwnd
             " +OwnDialogs -MinimizeBox -MaximizeBox", Tr("使用说明"))
         this.IconHandles := ApplyApplicationWindowIcon(this.Gui.Hwnd)
-        this.OwnerLease := WindowHierarchy.Acquire(this.OwnerWindow.Gui,
-            this.Gui.Hwnd)
-        if !this.OwnerLease
-            throw Error("无法建立使用说明窗口层级。")
+        if !this.Standby {
+            this.OwnerLease := WindowHierarchy.Acquire(this.OwnerWindow.Gui,
+                this.Gui.Hwnd)
+            if !this.OwnerLease
+                throw Error("无法建立使用说明窗口层级。")
+        }
         this.Gui.BackColor := colors.Window
         this.Gui.MarginX := 14
         this.Gui.MarginY := 14
@@ -98,8 +105,19 @@ class HelpWindow {
     Show() {
         if this.Disposed
             return false
-        shown := ShowPreparedWindow(this.Gui, "AutoSize",
-            ObjBindMethod(this, "ApplyNativeThemes"))
+        if this.Standby {
+            if !this.OwnerLease {
+                this.OwnerLease := WindowHierarchy.Acquire(
+                    this.OwnerWindow.Gui, this.Gui.Hwnd)
+                if !this.OwnerLease
+                    throw Error("无法建立使用说明窗口层级。")
+            }
+            this.Standby := false
+            shown := RevealStandbyWindow(this.Gui, this.OwnerWindow.Gui)
+        } else {
+            shown := ShowPreparedWindow(this.Gui, "AutoSize",
+                ObjBindMethod(this, "ApplyNativeThemes"))
+        }
         if shown {
             SendMessage(Win32.EM_SETSEL, 0, 0, , this.TextEdit.Hwnd)
             SendMessage(0x00B7, 0, 0, , this.TextEdit.Hwnd) ; EM_SCROLLCARET

@@ -1215,7 +1215,7 @@ class MappingUiInteractions {
         windowDpi := UiScaleService.GetEffectiveDpi(hwnd)
         targetPixels := Max(1, Round(sizeDip * windowDpi / 96))
         snapshot := this.SvgRenderer.RenderFile(svgPath, windowDpi,
-            Max(64, Min(512, targetPixels * 4)))
+            Max(32, Min(256, targetPixels * 2)))
         if !snapshot
             return 0
         tintMode := StrLower(Trim(String(tintColor)))
@@ -1374,6 +1374,28 @@ class MappingUiInteractions {
         return refreshed
     }
 
+    WarmUpSvgIcon(svgPath, sizeDip, dpi, tintColors := "") {
+        if !IsObject(this.SvgRenderer) || !FileExist(svgPath)
+            return false
+        targetPixels := Max(1, Round(sizeDip * dpi / 96))
+        snapshot := this.SvgRenderer.RenderFile(svgPath, dpi,
+            Max(32, Min(256, targetPixels * 2)))
+        if !snapshot
+            return false
+        if IsObject(tintColors) {
+            for tintColor in tintColors {
+                mode := StrLower(Trim(String(tintColor)))
+                if mode != "" && mode != "none" && mode != "auto"
+                    this.TintIconSnapshot(snapshot, tintColor)
+            }
+        } else if tintColors != "" {
+            mode := StrLower(Trim(String(tintColors)))
+            if mode != "none" && mode != "auto"
+                this.TintIconSnapshot(snapshot, tintColors)
+        }
+        return true
+    }
+
     TintIconSnapshot(snapshot, color) {
         normalized := Trim(String(color))
         if SubStr(normalized, 1, 1) == "#"
@@ -1382,23 +1404,46 @@ class MappingUiInteractions {
             normalized := SubStr(normalized, 3)
         if !RegExMatch(normalized, "i)^[0-9a-f]{6}$")
             return 0
-        value := Integer("0x" normalized)
+        colorKey := StrUpper(normalized)
+        if IsObject(snapshot) {
+            if !snapshot.HasOwnProp("TintedVariants")
+                snapshot.TintedVariants := Map()
+            else if snapshot.TintedVariants.Has(colorKey)
+                return snapshot.TintedVariants[colorKey]
+        }
+        value := Integer("0x" colorKey)
         red := (value >> 16) & 0xFF
         green := (value >> 8) & 0xFF
         blue := value & 0xFF
-        pixels := Buffer(snapshot.Width * snapshot.Height * 4, 0)
-        Loop snapshot.Width * snapshot.Height {
+        opaquePixel := 0xFF000000 | (red << 16) | (green << 8) | blue
+        pixelCount := snapshot.Width * snapshot.Height
+        pixels := Buffer(pixelCount * 4, 0)
+        srcPtr := snapshot.Pixels.Ptr
+        dstPtr := pixels.Ptr
+        Loop pixelCount {
             offset := (A_Index - 1) * 4
-            alpha := NumGet(snapshot.Pixels, offset + 3, "UChar")
+            srcPixel := NumGet(srcPtr + offset, "UInt")
+            alpha := srcPixel >>> 24
             if !alpha
                 continue
-            NumPut("UChar", Round(blue * alpha / 255), pixels, offset)
-            NumPut("UChar", Round(green * alpha / 255), pixels, offset + 1)
-            NumPut("UChar", Round(red * alpha / 255), pixels, offset + 2)
-            NumPut("UChar", alpha, pixels, offset + 3)
+            if alpha == 255 {
+                NumPut("UInt", opaquePixel, dstPtr + offset)
+                continue
+            }
+            b := (blue * alpha + 127) // 255
+            g := (green * alpha + 127) // 255
+            r := (red * alpha + 127) // 255
+            NumPut("UInt", (alpha << 24) | (r << 16) | (g << 8) | b,
+                dstPtr + offset)
         }
-        return {Width: snapshot.Width, Height: snapshot.Height,
+        tinted := {Width: snapshot.Width, Height: snapshot.Height,
             Pixels: pixels}
+        if IsObject(snapshot) && snapshot.HasOwnProp("TintedVariants") {
+            if snapshot.TintedVariants.Count >= 32
+                snapshot.TintedVariants.Clear()
+            snapshot.TintedVariants[colorKey] := tinted
+        }
+        return tinted
     }
 
     LightenColor(color, ratio := 0.12) {

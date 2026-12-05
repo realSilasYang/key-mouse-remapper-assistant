@@ -793,9 +793,12 @@ function Prepare-GitSourceTransaction {
         [string]$PreviousCommit,
         [string]$EntryRelativePath,
         [string]$EditablePath,
-        [string]$BackupDirectory = $PSScriptRoot
+        [string]$BackupDirectory = ''
     )
 
+    if ([string]::IsNullOrWhiteSpace($BackupDirectory)) {
+        $BackupDirectory = [System.IO.Path]::GetTempPath()
+    }
     $sourceBackupPath = Join-Path $BackupDirectory `
         ('pre-git-update-entry-' + [Guid]::NewGuid().ToString('N') + '.ahk')
     Copy-Item -LiteralPath $EditablePath -Destination $sourceBackupPath

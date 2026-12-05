@@ -8,6 +8,10 @@ class KeyMouseRemapperAssistantApp {
         this.Window := ""
         this.SvgRenderer := ""
         this.KeystrokeOsd := ""
+        this.PowerNotificationHandle := 0
+        this.WatchdogTimer := ""
+        this.LastWatchdogFileTime := 0
+        this.BlockingWaitPump := ""
         try {
         this.DataDirectory := A_AppData "\KeyMouseRemapperAssistant"
         this.RuntimeStatePath := this.DataDirectory "\runtime.ini"
@@ -34,10 +38,16 @@ class KeyMouseRemapperAssistantApp {
         ; 避免 Windows 把它持久关联到公共 AutoHotkey64.exe。
         try this.SystemIntegration.RepairApplicationShortcutIdentities()
 
+        this.BlockingWaitPump := ObjBindMethod(this,
+            "PumpInputDuringBlockingWait")
         this.Repository := MappingCodeRepository(A_ScriptFullPath)
+        this.Repository.WaitPump := this.BlockingWaitPump
         this.MappingHistory := MappingHistoryService(20)
         this.PackageService := RulePackageService()
         this.Trace := EventTraceService(this.Settings.EventBufferCapacity)
+        if this.Trace.HasMethod("ConfigureDiagnosticLog")
+            this.Trace.ConfigureDiagnosticLog(this.DataDirectory
+                "\diagnostics.jsonl")
         this.ContextService := DirectContextService()
         this.SvgRenderer := SvgRenderLibrary(GetApplicationRootFilePath(
             "third_party\resvg\resvg.dll"))
@@ -54,7 +64,11 @@ class KeyMouseRemapperAssistantApp {
             this.WindowLayout.Height)
         this.RawInput := RawInputService(this.Window.Gui.Hwnd,
             ObjBindMethod(this, "OnRawInputEvent"))
+        this.RawInput.SetPointerMoveEnabled(false)
         this.Capture := KeyCaptureSession(this)
+        if IsObject(this.Capture) && this.Capture.HasOwnProp("InputGuard")
+                && IsObject(this.Capture.InputGuard)
+            this.Capture.InputGuard.WaitPump := this.BlockingWaitPump
         this.KeystrokeOsd := KeystrokeOsdService(this)
 
         this.MappingCount := 0
@@ -79,6 +93,10 @@ class KeyMouseRemapperAssistantApp {
         this.About := ""
         this.SettingsWindow := ""
         this.PackageImportPreview := ""
+        this.StartupTaskStateCache := ""
+        this.StandbyWindows := Map()
+        this.StandbyReplenishTimer := ObjBindMethod(this,
+            "ReplenishStandbyWindows")
         packagedEdition := HasCommandLineFlag("--packaged")
         updateEntryPath := packagedEdition
             ? GetApplicationRootFilePath("键鼠重映射小助手.exe")
@@ -122,6 +140,7 @@ class KeyMouseRemapperAssistantApp {
             "CheckInterceptionDriverAtStartup")
         this.RuntimeRecoveryTimer := ObjBindMethod(this,
             "RecoverRuntimeAfterActivation")
+        this.WatchdogTimer := ObjBindMethod(this, "CheckRuntimeWatchdog")
         this.ExternalTakeoverTimer := ObjBindMethod(this,
             "ExitForExternalLaunch")
         this.SourceRevision := ReadApplicationSourceRevision()
@@ -138,6 +157,12 @@ class KeyMouseRemapperAssistantApp {
 
     CleanupConstructionResources() {
         failures := []
+        if this.HasOwnProp("WatchdogTimer") && IsObject(this.WatchdogTimer)
+            try SetTimer(this.WatchdogTimer, 0)
+        if this.HasOwnProp("PowerNotificationHandle")
+                && this.PowerNotificationHandle
+            this.RunConstructionCleanup(failures, "现代待机电源通知",
+                () => this.UnregisterPowerNotifications())
         if IsObject(this.UpdateService)
             this.RunConstructionCleanup(failures, "更新服务",
                 () => this.UpdateService.Shutdown())
@@ -156,6 +181,9 @@ class KeyMouseRemapperAssistantApp {
         if IsObject(this.Window)
             this.RunConstructionCleanup(failures, "主窗口",
                 () => this.Window.Dispose())
+        if this.HasOwnProp("StandbyWindows") && IsObject(this.StandbyWindows)
+            this.RunConstructionCleanup(failures, "预构建待命窗口",
+                () => this.DisposeStandbyWindows())
         if IsObject(this.SvgRenderer)
             this.RunConstructionCleanup(failures, "SVG 渲染器",
                 () => this.SvgRenderer.Shutdown())
@@ -184,6 +212,7 @@ class KeyMouseRemapperAssistantApp {
             || reloadMarkerPresent
         this.RegisterCallbacks()
         this.RegisterSessionNotifications()
+        this.RegisterPowerNotifications()
         this.ConfigureTray()
         recordingError := ""
         loadError := ""
@@ -253,7 +282,159 @@ class KeyMouseRemapperAssistantApp {
             try this.KeystrokeOsd.Start()
         if IsObject(this.Window) && this.Window.HasMethod("RefreshKeystrokeOsdButton")
             this.Window.RefreshKeystrokeOsdButton()
+        ; 冷启动阶段统一预热高频交互所需的字体、SVG 图标、驱动/计划任务状态与待命二级窗口，
+        ; 将等待时间前置到进程启动期，换取用户每次点击、切页与下拉展开的瞬时响应。
+        this.PreloadInteractiveResources()
+        this.LastWatchdogFileTime := this.GetSystemFileTimeMs()
+        if IsObject(this.WatchdogTimer)
+            SetTimer(this.WatchdogTimer, 2000)
         return fatalError == ""
+    }
+
+    PreloadInteractiveResources() {
+        if this.ShuttingDown
+            return false
+        try WarmUpApplicationWindowIcons()
+        try RoundedButtonPainter.EnsureSharedGdiplus()
+        try ControlAccessibilityService.WarmUp()
+        try LocalizationService.GetPaddedInstalledUiFontLabels(
+            GetComboBoxDisplayPadding())
+        try ReadApplicationVersion()
+        if IsObject(this.Window) && IsObject(this.Window.Gui)
+            try MappingBlockEditor.WarmUpResources(this.Window.Gui.Hwnd)
+        if this.HasOwnProp("Interception") && IsObject(this.Interception)
+            try this.Interception.GetStatus()
+        this.WarmUpStartupTaskStateCache()
+        this.WarmUpSvgIcons()
+        this.ReplenishStandbyWindows()
+        return true
+    }
+
+    WarmUpStartupTaskStateCache() {
+        if !this.HasOwnProp("SystemIntegration")
+                || !IsObject(this.SystemIntegration)
+            return false
+        try {
+            this.StartupTaskStateCache :=
+                this.SystemIntegration.GetStartupTaskStatesPair()
+            return true
+        } catch {
+            errorState := {Status: "error", Task: ""}
+            this.StartupTaskStateCache := {Admin: errorState, Normal: errorState}
+            return false
+        }
+    }
+
+    WarmUpSvgIcons() {
+        if !IsObject(this.Window) || !IsObject(this.Window.Interactions)
+                || !IsObject(this.Window.Gui)
+            return false
+        dpi := UiScaleService.GetEffectiveDpi(this.Window.Gui.Hwnd)
+        colors := UiThemeService.GetPalette()
+        interactions := this.Window.Interactions
+        lucideSpecs := [
+            {Icon: "monitor.svg", Size: 14, Tints: [colors.DisplayIcon, UiThemeService.Color("TabActiveText")]},
+            {Icon: "power.svg", Size: 14, Tints: [colors.StartupIcon, UiThemeService.ButtonIconColor(colors.Danger)]},
+            {Icon: "pencil-sparkles.svg", Size: 14, Tints: [colors.AI, colors.AIIcon]},
+            {Icon: "keyboard.svg", Size: 14, Tints: [colors.CodeType]},
+            {Icon: "captions.svg", Size: 14, Tints: [colors.KeystrokeOsdIcon]},
+            {Icon: "languages.svg", Size: 18, Tints: [colors.LanguageIcon]},
+            {Icon: "type.svg", Size: 18, Tints: [colors.FontIcon]},
+            {Icon: "palette.svg", Size: 18, Tints: [colors.ThemeIcon]},
+            {Icon: "sliders-horizontal.svg", Size: 18, Tints: [colors.DisplayIcon]},
+            {Icon: "square-plus.svg", Size: 14, Tints: [UiThemeService.ButtonIconColor(colors.DisplayIcon)]},
+            {Icon: "loader-circle.svg", Size: 14, Tints: [UiThemeService.ButtonIconColor(colors.DisplayIcon)]},
+            {Icon: "play.svg", Size: 14, Tints: [UiThemeService.ButtonIconColor(colors.StatusEnabledIcon)]},
+            {Icon: "play.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.ButtonText)]},
+            {Icon: "repeat-2.svg", Size: 14, Tints: [UiThemeService.ButtonIconColor(colors.RulesEventIcon)]},
+            {Icon: "triangle-alert.svg", Size: 14, Tints: [UiThemeService.ButtonIconColor(colors.Warning)]},
+            {Icon: "book-open.svg", Size: 16, Tints: [UiThemeService.ButtonIconColor(colors.DisplayIcon)]},
+            {Icon: "logs.svg", Size: 16, Tints: [UiThemeService.ButtonIconColor(colors.CodeType)]},
+            {Icon: "message-square-text.svg", Size: 16, Tints: [UiThemeService.ButtonIconColor(colors.RulesEventIcon)]},
+            {Icon: "refresh-cw-action.svg", Size: 15, Tints: [UiThemeService.Color("Primary")]},
+            {Icon: "heart.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.Danger)]},
+            {Icon: "circle-pause.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.ButtonText)]},
+            {Icon: "eraser.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.Danger)]},
+            {Icon: "file-output.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.ButtonText)]},
+            {Icon: "target.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.DisplayIcon)]},
+            {Icon: "x.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.ButtonText)]},
+            {Icon: "check.svg", Size: 15, Tints: [UiThemeService.ButtonIconColor(colors.StatusEnabledIcon), colors.ButtonText]}
+        ]
+        for spec in lucideSpecs {
+            try interactions.WarmUpSvgIcon(GetApplicationAssetPath(
+                "ui-icons\lucide\" spec.Icon), spec.Size, dpi, spec.Tints)
+        }
+        try interactions.WarmUpSvgIcon(GetApplicationAssetPath(
+            "ui-icons\external-link.svg"), 14, dpi,
+            [UiThemeService.ButtonIconColor(colors.RulesEventIcon)])
+        return true
+    }
+
+    HasOpenAuxiliaryWindow() {
+        for propertyName in ["SettingsWindow", "PackageImportPreview",
+                "EventViewer", "SupportInfo", "Help", "Donation", "About"] {
+            if !this.HasOwnProp(propertyName)
+                continue
+            window := this.%propertyName%
+            if IsObject(window) && !window.Disposed
+                return true
+        }
+        return false
+    }
+
+    ScheduleStandbyWindowReplenish(delayMs := 60) {
+        if this.ShuttingDown
+                || !this.HasOwnProp("StandbyReplenishTimer")
+                || !IsObject(this.StandbyReplenishTimer)
+            return false
+        SetTimer(this.StandbyReplenishTimer, -Max(1, Integer(delayMs)))
+        return true
+    }
+
+    ReplenishStandbyWindows(*) {
+        if this.ShuttingDown || !this.HasOwnProp("Window")
+                || !IsObject(this.Window)
+                || !this.Window.HasOwnProp("Gui")
+                || !IsObject(this.Window.Gui)
+                || !this.HasOwnProp("StandbyWindows")
+                || !IsObject(this.StandbyWindows)
+                || this.HasOpenAuxiliaryWindow()
+            return false
+        for entry in [
+                {Key: "SettingsWindow", Factory: () => SettingsWindow(this.Window, 1, true, true)},
+                {Key: "SupportInfo", Factory: () => SupportInfoWindow(this.Window, true)},
+                {Key: "Help", Factory: () => HelpWindow(this.Window, true)},
+                {Key: "About", Factory: () => AboutWindow(this.Window, true)}] {
+            if this.ShuttingDown
+                break
+            if this.StandbyWindows.Has(entry.Key) {
+                existing := this.StandbyWindows[entry.Key]
+                if IsObject(existing) && !existing.Disposed
+                        && IsObject(existing.Gui)
+                        && DllCall("user32\IsWindow",
+                            "Ptr", existing.Gui.Hwnd, "Int")
+                    continue
+                this.StandbyWindows.Delete(entry.Key)
+            }
+            try this.StandbyWindows[entry.Key] := entry.Factory.Call()
+        }
+        return true
+    }
+
+    DisposeStandbyWindows() {
+        if !this.HasOwnProp("StandbyWindows")
+                || !IsObject(this.StandbyWindows)
+                || !this.StandbyWindows.Count
+            return true
+        entries := []
+        for _, standbyWin in this.StandbyWindows
+            entries.Push(standbyWin)
+        this.StandbyWindows.Clear()
+        for standbyWin in entries {
+            if IsObject(standbyWin) && !standbyWin.Disposed
+                try standbyWin.Dispose(false)
+        }
+        return true
     }
 
     ConfigureTray() {
@@ -475,6 +656,8 @@ class KeyMouseRemapperAssistantApp {
         presetKey := RuleColorPalette.NormalizeKey(requestedKey)
         if requestedKey != "" && presetKey == ""
             return false
+        if Type(this.RuleColors) != "Map"
+            this.RuleColors := Map()
         candidate := this.RuleColors.Clone()
         changed := false
         for mappingId in mappingIds {
@@ -554,7 +737,8 @@ class KeyMouseRemapperAssistantApp {
     MigrateRuleColor(previousId, mappingId) {
         previousId := String(previousId)
         mappingId := String(mappingId)
-        if previousId == mappingId || !this.RuleColors.Has(previousId)
+        if Type(this.RuleColors) != "Map"
+                || previousId == mappingId || !this.RuleColors.Has(previousId)
             return false
         candidate := this.RuleColors.Clone()
         if !candidate.Has(mappingId)
@@ -574,6 +758,8 @@ class KeyMouseRemapperAssistantApp {
     }
 
     ForgetRuleColors(mappingIds) {
+        if Type(this.RuleColors) != "Map"
+            return true
         mappingIds := this.NormalizeRuleColorMappingIds(mappingIds)
         candidate := this.RuleColors.Clone()
         changed := false
@@ -1033,8 +1219,10 @@ class KeyMouseRemapperAssistantApp {
 
     OnRulePackageImportClosed(previewWindow) {
         if IsObject(this.PackageImportPreview)
-                && this.PackageImportPreview == previewWindow
+                && this.PackageImportPreview == previewWindow {
             this.PackageImportPreview := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     TraceEvent(category, eventName, fields := "") {
@@ -1070,6 +1258,9 @@ class KeyMouseRemapperAssistantApp {
 
     BeginRawObservation() {
         this.RawObservationDepth++
+        if IsObject(this.RawInput)
+                && this.RawInput.HasMethod("SetPointerMoveEnabled")
+            this.RawInput.SetPointerMoveEnabled(this.RawObservationDepth > 0)
         return true
     }
 
@@ -1077,6 +1268,9 @@ class KeyMouseRemapperAssistantApp {
         if this.RawObservationDepth < 1
             return false
         this.RawObservationDepth := force ? 0 : this.RawObservationDepth - 1
+        if IsObject(this.RawInput)
+                && this.RawInput.HasMethod("SetPointerMoveEnabled")
+            this.RawInput.SetPointerMoveEnabled(this.RawObservationDepth > 0)
         return true
     }
 
@@ -1384,8 +1578,10 @@ class KeyMouseRemapperAssistantApp {
     }
 
     OnEventViewerClosed(viewer) {
-        if IsObject(this.EventViewer) && this.EventViewer == viewer
+        if IsObject(this.EventViewer) && this.EventViewer == viewer {
             this.EventViewer := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     OpenHelpInfo(*) {
@@ -1394,8 +1590,10 @@ class KeyMouseRemapperAssistantApp {
     }
 
     OnSupportInfoClosed(window) {
-        if IsObject(this.SupportInfo) && this.SupportInfo == window
+        if IsObject(this.SupportInfo) && this.SupportInfo == window {
             this.SupportInfo := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     OpenHelp(*) {
@@ -1404,8 +1602,10 @@ class KeyMouseRemapperAssistantApp {
     }
 
     OnHelpClosed(window) {
-        if IsObject(this.Help) && this.Help == window
+        if IsObject(this.Help) && this.Help == window {
             this.Help := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     OpenDonation(ownerWindow := "", *) {
@@ -1414,12 +1614,14 @@ class KeyMouseRemapperAssistantApp {
                 || !IsObject(ownerWindow.Gui)
             ownerWindow := this.Window
         return this.OpenAuxiliaryWindow("Donation",
-            () => DonationWindow(ownerWindow), Tr("支持开源项目"))
+            () => DonationWindow(ownerWindow), Tr("支持开源项目"), , false)
     }
 
     OnDonationClosed(window) {
-        if IsObject(this.Donation) && this.Donation == window
+        if IsObject(this.Donation) && this.Donation == window {
             this.Donation := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     OpenAbout(*) {
@@ -1428,13 +1630,16 @@ class KeyMouseRemapperAssistantApp {
     }
 
     OnAboutClosed(window) {
-        if IsObject(this.About) && this.About == window
+        if IsObject(this.About) && this.About == window {
             this.About := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     OpenSettings(*) {
         return this.OpenAuxiliaryWindow("SettingsWindow",
-            () => SettingsWindow(this.Window), Tr("键鼠重映射小助手设置"))
+            () => SettingsWindow(this.Window, 1, true),
+            Tr("键鼠重映射小助手设置"), 1)
     }
 
     OpenAISettings(ownerWindow := "", *) {
@@ -1448,14 +1653,15 @@ class KeyMouseRemapperAssistantApp {
         }
         return this.OpenAuxiliaryWindow("SettingsWindow",
             () => this.CreateAISettingsWindow(ownerWindow),
-            Tr("键鼠重映射小助手设置"))
+            Tr("键鼠重映射小助手设置"), 3, ownerWindow == this.Window)
     }
 
     CreateAISettingsWindow(ownerWindow) {
-        return SettingsWindow(ownerWindow, 3)
+        return SettingsWindow(ownerWindow, 3, true)
     }
 
-    OpenAuxiliaryWindow(propertyName, factory, label) {
+    OpenAuxiliaryWindow(propertyName, factory, label, showArg := unset,
+            useStandby := true) {
         if this.ShuttingDown
             return false
         currentWindow := this.%propertyName%
@@ -1466,9 +1672,24 @@ class KeyMouseRemapperAssistantApp {
         }
         candidate := ""
         try {
-            candidate := factory.Call()
+            if useStandby && this.HasOwnProp("StandbyWindows")
+                    && IsObject(this.StandbyWindows)
+                    && this.StandbyWindows.Has(propertyName) {
+                standbyCandidate := this.StandbyWindows[propertyName]
+                this.StandbyWindows.Delete(propertyName)
+                if IsObject(standbyCandidate) && !standbyCandidate.Disposed
+                        && IsObject(standbyCandidate.Gui)
+                        && DllCall("user32\IsWindow",
+                            "Ptr", standbyCandidate.Gui.Hwnd, "Int")
+                    candidate := standbyCandidate
+            }
+            if !IsObject(candidate)
+                candidate := factory.Call()
             this.%propertyName% := candidate
-            candidate.Show()
+            if IsSet(showArg)
+                candidate.Show(showArg)
+            else
+                candidate.Show()
             return true
         } catch as openError {
             if IsObject(candidate)
@@ -1483,8 +1704,10 @@ class KeyMouseRemapperAssistantApp {
     }
 
     OnSettingsClosed(window) {
-        if IsObject(this.SettingsWindow) && this.SettingsWindow == window
+        if IsObject(this.SettingsWindow) && this.SettingsWindow == window {
             this.SettingsWindow := ""
+            this.ScheduleStandbyWindowReplenish()
+        }
     }
 
     SaveSettings(candidate) {
@@ -1514,9 +1737,11 @@ class KeyMouseRemapperAssistantApp {
             if elevationSettingChanged
                     && this.HasOwnProp("SystemIntegration")
                     && IsObject(this.SystemIntegration)
-                    && (A_IsAdmin || !nextRunAsAdministrator)
+                    && (A_IsAdmin || !nextRunAsAdministrator) {
                 this.SystemIntegration.SynchronizeStartupTaskElevation(
                     nextRunAsAdministrator)
+                this.WarmUpStartupTaskStateCache()
+            }
         }
         catch as applyError {
             rollbackErrors := []
@@ -1609,6 +1834,9 @@ class KeyMouseRemapperAssistantApp {
                 UiScaleService.RefreshGuiFonts(window.Gui)
             }
         }
+        this.DisposeStandbyWindows()
+        this.WarmUpSvgIcons()
+        this.ScheduleStandbyWindowReplenish(30)
         return true
     }
 
@@ -1671,7 +1899,10 @@ class KeyMouseRemapperAssistantApp {
                 Outcome: "available", Detail: result.Version})
             if !interactive
                 return true
-            updateMethod := A_IsCompiled
+            isCompiledEdition := (IsObject(this.UpdateService)
+                && this.UpdateService.HasOwnProp("Compiled")
+                && this.UpdateService.Compiled) || A_IsCompiled
+            updateMethod := isCompiledEdition
                 ? Tr("将下载并校验完整发行包，退出小助手后替换程序文件并自动重启。")
                 : (FileExist(A_ScriptDir "\.git")
                     ? Tr("将确认源码仓库没有未提交修改，再快速前进到正式发布标签并自动重启。")
@@ -1732,17 +1963,26 @@ class KeyMouseRemapperAssistantApp {
     GetStartupTaskState(runAsAdministrator := "") {
         if runAsAdministrator == ""
             runAsAdministrator := this.Settings.RunAsAdministrator
-        try return this.SystemIntegration.GetStartupTaskState("",
-            runAsAdministrator)
-        catch
-            return {Status: "error", Task: ""}
+        adminFlag := !!runAsAdministrator
+        if !this.HasOwnProp("StartupTaskStateCache")
+                || !IsObject(this.StartupTaskStateCache)
+            this.WarmUpStartupTaskStateCache()
+        if this.HasOwnProp("StartupTaskStateCache")
+                && IsObject(this.StartupTaskStateCache)
+            return adminFlag ? this.StartupTaskStateCache.Admin
+                : this.StartupTaskStateCache.Normal
+        return {Status: "error", Task: ""}
     }
 
     ToggleStartupTask(ownerGui := "", runAsAdministrator := "") {
         if runAsAdministrator == ""
             runAsAdministrator := this.Settings.RunAsAdministrator
-        try return this.SystemIntegration.ToggleStartupTask(
-            runAsAdministrator)
+        try {
+            result := this.SystemIntegration.ToggleStartupTask(
+                runAsAdministrator)
+            this.WarmUpStartupTaskStateCache()
+            return result
+        }
         catch as taskError {
             ShowDarkMsgBox(Tr("操作计划任务时发生错误：{1}",
                 TrDiagnostic(taskError.Message)), Tr("错误"),
@@ -1869,31 +2109,57 @@ class KeyMouseRemapperAssistantApp {
                 && wParam != Win32.PBT_APMRESUMESUSPEND
             return
         this.RecoverInterruptedInputState("power_resume")
+        this.RecoverRawInputAfterResume()
+        this.RecoverKeystrokeOsdAfterResume()
+        return true
+    }
+
+    RecoverRawInputAfterResume() {
+        if !IsObject(this.RawInput)
+                || !this.RawInput.HasMethod("RecoverAfterResume")
+            return false
         try {
             devices := this.RawInput.RecoverAfterResume()
             this.TraceEvent("system", "input_devices_recovered", {
                 Outcome: "ok", Data: Map("devices", devices.Length)})
+            return true
         } catch as recoveryError {
             this.TraceEvent("system", "input_devices_recovery_failed", {
                 Outcome: "error", Detail: recoveryError.Message})
+            return false
         }
-        return true
+    }
+
+    RecoverKeystrokeOsdAfterResume() {
+        if !this.HasOwnProp("KeystrokeOsd") || !IsObject(this.KeystrokeOsd)
+                || !this.KeystrokeOsd.HasMethod("RecoverAfterResume")
+            return true
+        try return this.KeystrokeOsd.RecoverAfterResume()
+        catch
+            return false
     }
 
     OnSessionChange(wParam, sessionId, message, hwnd) {
         if this.ShuttingDown || hwnd != this.Window.Gui.Hwnd
             return false
         if wParam == Win32.WTS_SESSION_LOCK
-                || wParam == Win32.WTS_SESSION_UNLOCK
-            return this.RecoverInterruptedInputState(
-                wParam == Win32.WTS_SESSION_LOCK
-                    ? "session_lock" : "session_unlock", sessionId)
+                || wParam == Win32.WTS_SESSION_UNLOCK {
+            eventName := wParam == Win32.WTS_SESSION_LOCK
+                ? "session_lock" : "session_unlock"
+            recovered := this.RecoverInterruptedInputState(
+                eventName, sessionId)
+            if eventName == "session_unlock"
+                this.RecoverKeystrokeOsdAfterResume()
+            return recovered
+        }
         return false
     }
 
     RecoverInterruptedInputState(eventName, sessionId := "") {
         try {
-            recovered := this.Runtime.RecoverAfterResume()
+            recovered := this.Runtime.HasMethod("EnsureRunning")
+                ? this.Runtime.EnsureRunning(eventName)
+                : this.Runtime.RecoverAfterResume()
             fields := {Outcome: recovered ? "ok" : "error"}
             if sessionId != ""
                 fields.Source := String(sessionId)
@@ -1917,7 +2183,12 @@ class KeyMouseRemapperAssistantApp {
     RecoverRuntimeAfterActivation(*) {
         if this.ShuttingDown
             return false
-        if IsObject(this.Capture) && this.Capture.Active
+        if IsObject(this.Capture)
+                && ((this.Capture.HasMethod("IsInputBlocked")
+                        ? this.Capture.IsInputBlocked()
+                        : !!this.Capture.Active)
+                    || (this.Capture.HasOwnProp("SuspensionOwned")
+                        && this.Capture.SuspensionOwned))
             return false
         if this.RuntimeRecoveryInProgress
             return true
@@ -1929,6 +2200,10 @@ class KeyMouseRemapperAssistantApp {
             recovered := this.Runtime.HasMethod("EnsureRunning")
                 ? this.Runtime.EnsureRunning(reason)
                 : this.Runtime.RecoverAfterResume()
+            if reason == "time_gap" {
+                this.RecoverRawInputAfterResume()
+                this.RecoverKeystrokeOsdAfterResume()
+            }
             this.TraceEvent("system", "runtime_activation_recovery", {
                 Outcome: recovered ? "ok" : "error",
                 Data: Map("reason", reason)})
@@ -1941,6 +2216,73 @@ class KeyMouseRemapperAssistantApp {
         } finally {
             this.RuntimeRecoveryInProgress := false
         }
+    }
+
+    GetSystemFileTimeMs() {
+        ftBuf := Buffer(8, 0)
+        DllCall("kernel32\GetSystemTimeAsFileTime", "Ptr", ftBuf)
+        return NumGet(ftBuf, 0, "Int64") // 10000
+    }
+
+    CheckRuntimeWatchdog(*) {
+        if this.ShuttingDown
+            return false
+        nowMs := this.GetSystemFileTimeMs()
+        previousMs := this.LastWatchdogFileTime
+        this.LastWatchdogFileTime := nowMs
+        if previousMs <= 0 || nowMs < previousMs
+            return false
+        elapsedMs := nowMs - previousMs
+        if elapsedMs < 6000
+            return false
+        this.TraceEvent("system", "watchdog_time_gap", {
+            Outcome: "warning", Data: Map("gap_ms", elapsedMs)})
+        this.ScheduleRuntimeRecovery("time_gap")
+        return true
+    }
+
+    PumpInputDuringBlockingWait(*) {
+        if this.ShuttingDown || !this.HasOwnProp("Runtime")
+                || !IsObject(this.Runtime)
+                || !this.Runtime.HasOwnProp("Interception")
+                || !IsObject(this.Runtime.Interception)
+            return false
+        interception := this.Runtime.Interception
+        if !interception.HasOwnProp("ContextActive")
+                || !interception.ContextActive
+                || (interception.HasOwnProp("Suspended")
+                    && interception.Suspended)
+                || !interception.HasMethod("Poll")
+            return false
+        try interception.Poll()
+        return true
+    }
+
+    RegisterPowerNotifications() {
+        if this.PowerNotificationHandle
+            return true
+        if !IsObject(this.Window) || !IsObject(this.Window.Gui)
+                || !this.Window.Gui.Hwnd
+            return false
+        handle := DllCall("user32\RegisterSuspendResumeNotification",
+            "Ptr", this.Window.Gui.Hwnd, "UInt", 0, "Ptr")
+        if handle {
+            this.PowerNotificationHandle := handle
+            return true
+        }
+        this.TraceEvent("system", "power_notification_registration_failed",
+            {Outcome: "error", Detail: "Win32 " A_LastError})
+        return false
+    }
+
+    UnregisterPowerNotifications() {
+        if !this.PowerNotificationHandle
+            return true
+        if !DllCall("user32\UnregisterSuspendResumeNotification",
+                "Ptr", this.PowerNotificationHandle, "Int")
+            return false
+        this.PowerNotificationHandle := 0
+        return true
     }
 
     OnMainWindowActivated(wParam, lParam, message, hwnd) {
@@ -2193,7 +2535,13 @@ class KeyMouseRemapperAssistantApp {
             try SetTimer(this.UiScaleRestartTimer, 0)
         if IsObject(this.RuntimeRecoveryTimer)
             try SetTimer(this.RuntimeRecoveryTimer, 0)
+        if this.HasOwnProp("WatchdogTimer") && IsObject(this.WatchdogTimer)
+            try SetTimer(this.WatchdogTimer, 0)
+        if this.HasOwnProp("StandbyReplenishTimer")
+                && IsObject(this.StandbyReplenishTimer)
+            try SetTimer(this.StandbyReplenishTimer, 0)
         this.PendingScriptApply := ""
+        this.TraceEvent("system", "shutdown", {Outcome: "ok"})
         this.TrySaveMainWindowLayout()
         ; Runtime shutdown may wait for isolated script-rule processes. Hide
         ; the fully rendered window before any painter, font, theme or child
@@ -2204,6 +2552,7 @@ class KeyMouseRemapperAssistantApp {
             try UnregisterApplicationMainWindow(this.Window.Gui.Hwnd)
             this.MainWindowRegistered := false
         }
+        try this.UnregisterPowerNotifications()
         try this.UnregisterSessionNotifications()
         try this.UnregisterCallbacks()
         try SetTimer(this.StartupUpdateTimer, 0)
@@ -2227,6 +2576,7 @@ class KeyMouseRemapperAssistantApp {
             if IsObject(window)
                 try window.Dispose(false)
         }
+        this.DisposeStandbyWindows()
         try this.Window.Dispose()
         try this.SvgRenderer.Shutdown()
     }

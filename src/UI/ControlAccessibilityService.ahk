@@ -12,6 +12,19 @@ class ControlAccessibilityService {
     static DefaultActionGuid := ""
     static ActiveButtons := Map()
 
+    static WarmUp() {
+        service := this.GetService()
+        if !service
+            return false
+        try {
+            this.GetRoleGuid()
+            this.GetDefaultActionGuid()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     static RegisterButton(hwnd, defaultAction) {
         if !this.IsWindow(hwnd)
             return false

@@ -137,6 +137,8 @@ class JsonParser {
         this.Position := closingPosition + 1
         if RegExMatch(token, '[\x00-\x1F]')
             this.Fail("JSON 字符串包含未转义控制字符。")
+        if !InStr(token, "\")
+            return token
 
         escapedBackslashMarker := Chr(1)
         decoded := StrReplace(token, "\\", escapedBackslashMarker)
@@ -223,6 +225,8 @@ class JsonParser {
                 result .= Chr(0x10000 + ((firstCodeUnit - 0xD800) << 10)
                     + secondCodeUnit - 0xDC00)
                 searchPosition := lowMatch.Pos(0) + lowMatch.Len(0)
+            } else if firstCodeUnit >= 0xDC00 && firstCodeUnit <= 0xDFFF {
+                this.Fail("JSON 低代理项缺少高代理项。")
             } else {
                 result .= Chr(firstCodeUnit)
             }
@@ -446,6 +450,8 @@ class JsonWriter {
 
     WriteString(value) {
         text := String(value)
+        if !RegExMatch(text, '["\\\x00-\x1F]')
+            return '"' text '"'
         result := ""
         VarSetStrCapacity(&result, StrLen(text) * 2 + 2)
         result .= '"'

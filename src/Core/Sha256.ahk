@@ -1,4 +1,33 @@
 class Sha256 {
+    static AlgorithmHandle := 0
+    static ObjectLength := 0
+
+    static EnsureProvider() {
+        if this.AlgorithmHandle
+            return this.AlgorithmHandle
+        algorithmHandle := 0
+        this.CheckStatus(DllCall(
+            "bcrypt.dll\BCryptOpenAlgorithmProvider",
+            "Ptr*", &algorithmHandle, "WStr", "SHA256",
+            "Ptr", 0, "UInt", 0, "Int"),
+            "打开 SHA-256 算法提供程序")
+        try {
+            objectLength := this.ReadUIntProperty(algorithmHandle,
+                "ObjectLength")
+            digestLength := this.ReadUIntProperty(algorithmHandle,
+                "HashDigestLength")
+            if digestLength != 32
+                throw Error("系统 SHA-256 摘要长度无效。")
+            this.ObjectLength := Max(1, objectLength)
+            this.AlgorithmHandle := algorithmHandle
+            return algorithmHandle
+        } catch as providerError {
+            DllCall("bcrypt.dll\BCryptCloseAlgorithmProvider",
+                "Ptr", algorithmHandle, "UInt", 0, "Int")
+            throw providerError
+        }
+    }
+
     static HexText(text) {
         text := String(text)
         byteCount := StrPut(text, "UTF-8") - 1
@@ -19,21 +48,11 @@ class Sha256 {
             throw ValueError("SHA-256 输入字节数超出缓冲区范围。")
         byteCount := Integer(byteCount)
 
-        algorithmHandle := 0
+        algorithmHandle := this.EnsureProvider()
+        objectLength := this.ObjectLength
         hashHandle := 0
         try {
-            this.CheckStatus(DllCall(
-                "bcrypt.dll\BCryptOpenAlgorithmProvider",
-                "Ptr*", &algorithmHandle, "WStr", "SHA256",
-                "Ptr", 0, "UInt", 0, "Int"),
-                "打开 SHA-256 算法提供程序")
-            objectLength := this.ReadUIntProperty(algorithmHandle,
-                "ObjectLength")
-            digestLength := this.ReadUIntProperty(algorithmHandle,
-                "HashDigestLength")
-            if digestLength != 32
-                throw Error("系统 SHA-256 摘要长度无效。")
-            hashObject := Buffer(Max(1, objectLength), 0)
+            hashObject := Buffer(objectLength, 0)
             this.CheckStatus(DllCall("bcrypt.dll\BCryptCreateHash",
                 "Ptr", algorithmHandle, "Ptr*", &hashHandle,
                 "Ptr", hashObject.Ptr, "UInt", objectLength,
@@ -44,14 +63,14 @@ class Sha256 {
                     "Ptr", hashHandle, "Ptr", inputBuffer.Ptr,
                     "UInt", byteCount, "UInt", 0, "Int"),
                     "写入 SHA-256 数据")
-            digest := Buffer(digestLength, 0)
+            digest := Buffer(32, 0)
             this.CheckStatus(DllCall("bcrypt.dll\BCryptFinishHash",
                 "Ptr", hashHandle, "Ptr", digest.Ptr,
-                "UInt", digest.Size, "UInt", 0, "Int"),
+                "UInt", 32, "UInt", 0, "Int"),
                 "完成 SHA-256 哈希")
             result := ""
-            VarSetStrCapacity(&result, digest.Size * 2)
-            Loop digest.Size
+            VarSetStrCapacity(&result, 64)
+            Loop 32
                 result .= Format("{:02X}",
                     NumGet(digest, A_Index - 1, "UChar"))
             return result
@@ -59,9 +78,6 @@ class Sha256 {
             if hashHandle
                 DllCall("bcrypt.dll\BCryptDestroyHash",
                     "Ptr", hashHandle, "Int")
-            if algorithmHandle
-                DllCall("bcrypt.dll\BCryptCloseAlgorithmProvider",
-                    "Ptr", algorithmHandle, "UInt", 0, "Int")
         }
     }
 
